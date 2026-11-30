@@ -1,0 +1,96 @@
+--- a/include/vio.h
++++ b/include/vio.h
+@@ -86,4 +86,5 @@
+ public:
+   int grid_size;
++  int max_feature_age_frames = 0;
+   vk::AbstractCamera *cam;
+   vk::PinholeCamera *pinhole_cam;
+@@ -149,4 +150,5 @@
+   void updateState(cv::Mat img, int level);
+   void processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &feat_map, double img_time);
++  void pruneVisualMap();
+   void retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
+   void generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg);
+--- a/src/vio.cpp
++++ b/src/vio.cpp
+@@ -368,4 +368,37 @@
+ }
+
++void VIOManager::pruneVisualMap()
++{
++  const int frame_id = new_frame_->id_;
++  if (max_feature_age_frames <= 0 || frame_id < max_feature_age_frames || frame_id % 30 != 0)
++    return;
++
++  const int oldest_frame = frame_id - max_feature_age_frames;
++  // Clear borrowed pointers before removing points owned by the visual map.
++  visual_submap->reset();
++  size_t removed = 0;
++  for (auto voxel = feat_map.begin(); voxel != feat_map.end();) {
++    auto & points = voxel->second->voxel_points;
++    points.erase(std::remove_if(points.begin(), points.end(), [&](VisualPoint * point) {
++      // Observations are ordered from newest to oldest and each owns an image reference.
++      while (!point->obs_.empty() && point->obs_.back()->id_ <= oldest_frame)
++        point->deleteFeatureRef(point->obs_.back());
++      if (!point->obs_.empty()) return false;
++      delete point;
++      ++removed;
++      return true;
++    }), points.end());
++    if (points.empty()) {
++      delete voxel->second;
++      voxel = feat_map.erase(voxel);
++    } else {
++      ++voxel;
++    }
++  }
++  if (frame_id % 300 == 0)
++    printf("[ VIO ] Visual history at frame %d: expired %zu points, %zu active voxels\n",
++           frame_id, removed, feat_map.size());
++}
++
+ void VIOManager::retrieveFromVisualSparseMap(
+   cv::Mat img, vector<pointWithVar> & pg,
+@@ -387,5 +420,8 @@
+   float voxel_size = 0.5;
+
+-  if (!normal_en) warp_map.clear();
++  if (!normal_en) {
++    for (auto & entry : warp_map) delete entry.second;
++    warp_map.clear();
++  }
+
+   cv::Mat depth_img = cv::Mat::zeros(height, width, CV_32FC1);
+@@ -1817,4 +1853,5 @@
+
+   resetGrid();
++  pruneVisualMap();
+
+   double t1 = omp_get_wtime();
+--- a/src/LIVMapper.cpp
++++ b/src/LIVMapper.cpp
+@@ -95,4 +95,5 @@
+   node->declare_parameter<double>("vio.inv_expo_cov", 0.2);
+   node->declare_parameter<int>("vio.grid_size", 5);
++  node->declare_parameter<int>("vio.max_feature_age_frames", 0);
+   node->declare_parameter<int>("vio.grid_n_height", 17);
+   node->declare_parameter<int>("vio.patch_pyrimid_level", 3);
+@@ -231,4 +232,5 @@
+
+   vio_manager->grid_size = grid_size;
++  node->get_parameter("vio.max_feature_age_frames", vio_manager->max_feature_age_frames);
+   vio_manager->patch_size = patch_size;
+   vio_manager->outlier_threshold = outlier_threshold;
+@@ -1686,4 +1688,11 @@
+   msg_body_pose.header.stamp = this->node->now();
+   msg_body_pose.header.frame_id = "camera_init";
++  if (p_pre->lidar_type == GAZEBO_XYZI) {
++    path.header.stamp = msg_body_pose.header.stamp;
++    path.header.frame_id = msg_body_pose.header.frame_id = "odom";
++    constexpr size_t max_path_poses = 2000;
++    if (path.poses.size() >= max_path_poses)
++      path.poses.erase(path.poses.begin(), path.poses.begin() + max_path_poses / 2);
++  }
+   path.poses.push_back(msg_body_pose);
+   pubPath->publish(path);

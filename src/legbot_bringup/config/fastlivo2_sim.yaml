@@ -36,6 +36,8 @@
       gravity_align_en: false
     vio:
       exposure_estimate_en: false
+      # Expire old image references after about one minute at 10 Hz.
+      max_feature_age_frames: 600
     local_map:
       map_sliding_en: true
       half_map_size: 50

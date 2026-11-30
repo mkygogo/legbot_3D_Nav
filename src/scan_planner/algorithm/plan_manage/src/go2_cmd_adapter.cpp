@@ -48,6 +48,7 @@ double odom_yaw = 0.0;
 double time_forward;
 double heading_error_threshold;
 double rotate_exit_ratio;
+bool stop_to_turn;
 double kp_pos;
 double kp_yaw;
 double max_vx;
@@ -64,6 +65,7 @@ double slope_down_threshold;
 double stair_speed_scale;
 double min_stair_speed;
 double min_walk_speed;
+double min_approach_speed;
 double goal_slowdown_distance;
 double turn_slowdown_angle;
 double min_turn_speed_scale;
@@ -72,7 +74,7 @@ double cmd_yaw_accel_limit;
 std::string body_pose_topic;
 geometry_msgs::msg::Twist last_motion_cmd;
 legbot::Time last_motion_cmd_time;
-bool rotate_only = false;
+bool large_turn = false;
 int rotate_direction = 0;
 
 double normalizeAngle(double angle)
@@ -102,6 +104,7 @@ void loadParams(const legbot::NodeHandle &nh)
   nh.param("time_forward", time_forward, 0.55);
   nh.param("heading_error_threshold", heading_error_threshold, 1.20);
   nh.param("rotate_exit_ratio", rotate_exit_ratio, 0.75);
+  nh.param("stop_to_turn", stop_to_turn, true);
   nh.param("kp_pos", kp_pos, 0.90);
   nh.param("kp_yaw", kp_yaw, 1.20);
   nh.param("max_vx", max_vx, 0.50);
@@ -122,6 +125,7 @@ void loadParams(const legbot::NodeHandle &nh)
   nh.param("stair_speed_scale", stair_speed_scale, 1.00);
   nh.param("min_stair_speed", min_stair_speed, 0.30);
   nh.param("min_walk_speed", min_walk_speed, 0.0);
+  nh.param("min_approach_speed", min_approach_speed, 0.0);
   nh.param("goal_slowdown_distance", goal_slowdown_distance, 0.80);
   nh.param("turn_slowdown_angle", turn_slowdown_angle, 0.30);
   nh.param("min_turn_speed_scale", min_turn_speed_scale, 0.30);
@@ -242,7 +246,7 @@ void goalCallback(const geometry_msgs::msg::PoseStamped::ConstSharedPtr &msg)
   latest_goal_msg = *msg;
   // A new point can be almost exactly behind the robot. Do not carry the
   // preceding goal's rotate hysteresis/direction into that U-turn.
-  rotate_only = false;
+  large_turn = false;
   rotate_direction = 0;
 
   // A queued or RViz goal starts a new point-to-point mission.  Never keep
@@ -458,6 +462,7 @@ void cmdCallback(const legbot::TimerEvent &)
   // does not coast through the finish circle and then reverse.  This also
   // makes the result independent of the locomotion policy's small-command
   // dead zone because the goal latch above owns the final zero command.
+  const double approach_floor = clamp(min_approach_speed, 0.0, max_vx);
   double terminal_scale = 1.0;
   if (terminal_approach && goal_slowdown_distance > finish_dist + 1e-3)
   {
@@ -465,7 +470,7 @@ void cmdCallback(const legbot::TimerEvent &)
         (goal_xy_distance - finish_dist) /
             (goal_slowdown_distance - finish_dist),
         0.0, 1.0);
-    vel_world = clampNorm(vel_world, max_vx * terminal_scale);
+    vel_world = clampNorm(vel_world, std::max(max_vx * terminal_scale, approach_floor));
   }
 
   double yaw_des = estimateDesiredYaw(t_near, t_look, pos_near, pos_look);
@@ -481,36 +486,37 @@ void cmdCallback(const legbot::TimerEvent &)
   const double abs_yaw_error = std::abs(yaw_err);
   if (terminal_approach)
   {
-    rotate_only = false;
+    large_turn = false;
     rotate_direction = 0;
   }
-  else if (!rotate_only && abs_yaw_error > heading_error_threshold)
+  else if (!large_turn && abs_yaw_error > heading_error_threshold)
   {
-    rotate_only = true;
+    large_turn = true;
     // At a nearly 180-degree turn, quaternion/odometry noise can move the
     // wrapped error repeatedly between +pi and -pi. Latch one direction for
     // this rotate-in-place phase so the command cannot alternate left/right.
     rotate_direction = yaw_err >= 0.0 ? 1 : -1;
-    ROS_INFO("[scan_go2_cmd_adapter] Enter rotate-in-place: yaw_error=%.2f rad, direction=%s.",
+    ROS_INFO("[scan_go2_cmd_adapter] Enter %s: yaw_error=%.2f rad, direction=%s.",
+             stop_to_turn ? "rotate-in-place" : "turn while walking",
              yaw_err, rotate_direction > 0 ? "CCW" : "CW");
   }
-  else if (rotate_only && abs_yaw_error < heading_error_threshold * rotate_exit_ratio)
+  else if (large_turn && abs_yaw_error < heading_error_threshold * rotate_exit_ratio)
   {
-    rotate_only = false;
+    large_turn = false;
     rotate_direction = 0;
-    ROS_INFO("[scan_go2_cmd_adapter] Exit rotate-in-place: yaw_error=%.2f rad.", yaw_err);
+    ROS_INFO("[scan_go2_cmd_adapter] Exit large turn: yaw_error=%.2f rad.", yaw_err);
   }
 
   const double controlled_yaw_error =
-      rotate_only && rotate_direction != 0
+      large_turn && rotate_direction != 0
           ? static_cast<double>(rotate_direction) * abs_yaw_error
           : yaw_err;
   const double vyaw_cmd = clamp(
       kp_yaw * controlled_yaw_error * terminal_yaw_scale, -max_vyaw, max_vyaw);
 
-  // Separate enter/exit thresholds prevent the controller from alternating
-  // between rotate-in-place and translation at the same angular boundary.
-  if (rotate_only)
+  // Keep the turn direction latched across ±pi even for policies that
+  // need translation along the spline to take a step while turning.
+  if (large_turn && stop_to_turn)
   {
     publishExecutionFrozen(true);
     // Ramp angular velocity just like translation. The old direct publish
@@ -541,6 +547,12 @@ void cmdCallback(const legbot::TimerEvent &)
     const double scale = min_turn_speed_scale + (1.0 - min_turn_speed_scale) * ratio;
     vel_world *= scale;
   }
+
+  // Some gaits stop stepping at small nonzero commands. Keep a usable
+  // approach speed only along a valid spline and outside the arrival latch.
+  const double approach_speed = vel_world.norm();
+  if (terminal_approach && !reached_end && approach_speed > 0.005 && approach_speed < approach_floor)
+    vel_world *= approach_floor / approach_speed;
 
   const double c = std::cos(odom_yaw);
   const double s = std::sin(odom_yaw);

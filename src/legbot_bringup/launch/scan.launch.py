@@ -1,7 +1,8 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, Shutdown
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -14,6 +15,9 @@ def generate_launch_description():
         get_package_share_directory('legbot_bringup'), 'config', 'scan_keypoints_empty.yaml')
     actions.append(DeclareLaunchArgument('odom_topic', default_value='/fast_lio/odometry_base'))
     actions.append(DeclareLaunchArgument('cloud_topic', default_value='/fast_lio/cloud_registered'))
+    actions.append(DeclareLaunchArgument('cmd_vel_topic', default_value='/cmd_vel'))
+    actions.append(DeclareLaunchArgument('shutdown_on_planner_exit', default_value='false',
+                                         choices=['true', 'false']))
     actions.append(DeclareLaunchArgument('global_path_topic', default_value='/pct_path'))
     actions.append(DeclareLaunchArgument('frame_id', default_value='odom'))
     actions.append(DeclareLaunchArgument('lidar_horizontal_fov_deg', default_value='240.0'))
@@ -24,6 +28,7 @@ def generate_launch_description():
     actions.append(DeclareLaunchArgument('max_vyaw', default_value='1.00'))
     actions.append(DeclareLaunchArgument('heading_error_threshold', default_value='1.20'))
     actions.append(DeclareLaunchArgument('rotate_exit_ratio', default_value='0.75'))
+    actions.append(DeclareLaunchArgument('stop_to_turn', default_value='true', choices=['true', 'false']))
     actions.append(DeclareLaunchArgument('kp_pos', default_value='0.70'))
     actions.append(DeclareLaunchArgument('kp_yaw', default_value='1.20'))
     actions.append(DeclareLaunchArgument('steer_with_position_error', default_value='false', choices=['true', 'false']))
@@ -31,6 +36,7 @@ def generate_launch_description():
     # Leave policy dead-zone compensation disabled by default.  It must be
     # measured for each replacement policy before it is enabled.
     actions.append(DeclareLaunchArgument('min_walk_speed', default_value='0.0'))
+    actions.append(DeclareLaunchArgument('min_approach_speed', default_value='0.0'))
     actions.append(DeclareLaunchArgument('goal_slowdown_distance', default_value='0.80'))
     actions.append(DeclareLaunchArgument('max_acc', default_value='0.30'))
     actions.append(DeclareLaunchArgument('finish_dist', default_value='0.40'))
@@ -56,8 +62,11 @@ def generate_launch_description():
     actions.append(DeclareLaunchArgument('navi_mode', default_value='1'))
     actions.append(DeclareLaunchArgument('keypoints_yaml', default_value=empty_keypoints))
     actions.append(DeclareLaunchArgument('manual_goal_use_message_z', default_value='false', choices=['true', 'false']))
+    actions.append(DeclareLaunchArgument('manual_goal_visual_standing_height', default_value='0.30'))
     actions.append(DeclareLaunchArgument('odom_twist_in_body_frame', default_value='true', choices=['true', 'false']))
     actions.append(Node(package='scan_planner', executable='scan_planner_node', name='scan_planner_node', output="screen",
+        on_exit=Shutdown(reason='SCAN planner exited',
+                         condition=IfCondition(LaunchConfiguration('shutdown_on_planner_exit'))),
         parameters=[config, LaunchConfiguration('keypoints_yaml'), {
             'fsm.global_reference_mode': ParameterValue(LaunchConfiguration('reference_mode'), value_type=str),
             'fsm.planning_horizon': ParameterValue(LaunchConfiguration('planning_horizon'), value_type=float),
@@ -84,6 +93,8 @@ def generate_launch_description():
             'body_pose_topic': ParameterValue(LaunchConfiguration('odom_topic'), value_type=str),
             'fsm.navi_mode': ParameterValue(LaunchConfiguration('navi_mode'), value_type=int),
             'fsm.manual_goal_use_message_z': ParameterValue(LaunchConfiguration('manual_goal_use_message_z'), value_type=bool),
+            'fsm.manual_goal_visual_standing_height': ParameterValue(
+                LaunchConfiguration('manual_goal_visual_standing_height'), value_type=float),
             'fsm.odom_twist_in_body_frame': ParameterValue(LaunchConfiguration('odom_twist_in_body_frame'), value_type=bool),
             'fsm.finish_dist': ParameterValue(LaunchConfiguration('finish_dist'), value_type=float),
             'fsm.finish_dist_z': ParameterValue(LaunchConfiguration('finish_dist_z'), value_type=float),
@@ -115,11 +126,13 @@ def generate_launch_description():
             'max_vyaw': ParameterValue(LaunchConfiguration('max_vyaw'), value_type=float),
             'heading_error_threshold': ParameterValue(LaunchConfiguration('heading_error_threshold'), value_type=float),
             'rotate_exit_ratio': ParameterValue(LaunchConfiguration('rotate_exit_ratio'), value_type=float),
+            'stop_to_turn': ParameterValue(LaunchConfiguration('stop_to_turn'), value_type=bool),
             'kp_pos': ParameterValue(LaunchConfiguration('kp_pos'), value_type=float),
             'kp_yaw': ParameterValue(LaunchConfiguration('kp_yaw'), value_type=float),
             'steer_with_position_error': ParameterValue(LaunchConfiguration('steer_with_position_error'), value_type=bool),
             'min_stair_speed': ParameterValue(LaunchConfiguration('min_stair_speed'), value_type=float),
             'min_walk_speed': ParameterValue(LaunchConfiguration('min_walk_speed'), value_type=float),
+            'min_approach_speed': ParameterValue(LaunchConfiguration('min_approach_speed'), value_type=float),
             'goal_slowdown_distance': ParameterValue(LaunchConfiguration('goal_slowdown_distance'), value_type=float),
             'turn_slowdown_angle': ParameterValue(LaunchConfiguration('turn_slowdown_angle'), value_type=float),
             'min_turn_speed_scale': ParameterValue(LaunchConfiguration('min_turn_speed_scale'), value_type=float),
@@ -132,7 +145,7 @@ def generate_launch_description():
             'body_pose_topic': ParameterValue(LaunchConfiguration('odom_topic'), value_type=str),
         }], remappings=[
             ('/planning/bspline', '/scan/planning/bspline'),
-            ('/cmd_vel', '/cmd_vel'),
+            ('/cmd_vel', LaunchConfiguration('cmd_vel_topic')),
             ('/planning/go2_execution_frozen', '/scan/planning/execution_frozen'),
         ]))
     return LaunchDescription(actions)

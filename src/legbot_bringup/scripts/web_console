@@ -109,6 +109,8 @@ class Console(Node):
         self.bind = self.declare_parameter('bind', '127.0.0.1').value
         self.port = self.declare_parameter('port', 8765).value
         self.slam = self.declare_parameter('slam', 'fast-lio').value
+        self.robot_label = self.declare_parameter('robot_label', '').value
+        self.camera_enabled = self.declare_parameter('camera_enabled', True).value
         self.frame = self.declare_parameter('frame_id', 'odom').value
         self.session_id = uuid4().hex
         self.max_points = max(1, self.declare_parameter('max_points', 45000).value)
@@ -141,8 +143,9 @@ class Console(Node):
         if self.slam == 'fast-livo2-livo':
             self.create_subscription(PointCloud2, '/fast_livo2/cloud_rgb',
                                      self.on_rgb_cloud, qos_profile_sensor_data)
-        self.create_subscription(Image, '/go2/front_camera/image',
-                                 self.on_camera, qos_profile_sensor_data)
+        if self.camera_enabled:
+            self.create_subscription(Image, '/go2/front_camera/image',
+                                     self.on_camera, qos_profile_sensor_data)
         self.create_subscription(Odometry, '/fast_lio/odometry_base',
                                  self.on_pose, qos_profile_sensor_data)
         self.create_subscription(Marker, '/local_planner/optimal_path', self.on_path, 2)
@@ -264,6 +267,7 @@ class Console(Node):
                 mission = 'no_plan'
             return {
                 'session_id': self.session_id, 'frame': self.frame, 'slam': self.slam,
+                'robot_label': self.robot_label, 'camera_enabled': self.camera_enabled,
                 'pose': self.pose, 'ready': self.is_ready(now),
                 'cloud_live': now - self.cloud_time < 3,
                 'cloud_seq': self.sequence, 'points': len(self.cloud) // 12,

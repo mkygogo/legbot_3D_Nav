@@ -13,6 +13,11 @@ def generate_launch_description():
         DeclareLaunchArgument('slam', default_value='fast-lio',
                               choices=['fast-lio', 'fast-livo2-lio', 'fast-livo2-livo']),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('goal_topic', default_value='/scan/waypoint_input'),
+        DeclareLaunchArgument('ready_topic', default_value='/go2/demo_ready'),
+        DeclareLaunchArgument('camera_enabled', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('camera_topic', default_value='/go2/front_camera/image'),
+        DeclareLaunchArgument('robot_label', default_value=''),
         Node(
             package='legbot_bringup', executable='web_console', output='screen',
             parameters=[{
@@ -20,6 +25,11 @@ def generate_launch_description():
                 'port': ParameterValue(LaunchConfiguration('port'), value_type=int),
                 'slam': ParameterValue(LaunchConfiguration('slam'), value_type=str),
                 'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
+                'camera_enabled': ParameterValue(LaunchConfiguration('camera_enabled'), value_type=bool),
+                'robot_label': ParameterValue(LaunchConfiguration('robot_label'), value_type=str),
             }],
+            remappings=[('/scan/waypoint_input', LaunchConfiguration('goal_topic')),
+                        ('/go2/demo_ready', LaunchConfiguration('ready_topic')),
+                        ('/go2/front_camera/image', LaunchConfiguration('camera_topic'))],
         ),
     ])

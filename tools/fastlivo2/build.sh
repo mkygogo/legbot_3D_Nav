@@ -60,6 +60,7 @@ if ! git -C "$source" apply --reverse --check "$rgb_patch" 2>/dev/null; then
     apply_patch_once "$source" "$workspace/tools/fastlivo2/gazebo-xyzi.patch"
     git -C "$source" apply "$rgb_patch"
 fi
+apply_patch_once "$source" "$workspace/tools/fastlivo2/gazebo-limits.patch"
 apply_patch_once "$directory/vikit" "$workspace/tools/fastlivo2/vikit-jazzy.patch"
 
 docker run --rm -i --user "$(id -u):$(id -g)" \

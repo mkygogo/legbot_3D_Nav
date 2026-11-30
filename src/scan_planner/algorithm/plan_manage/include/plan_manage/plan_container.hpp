@@ -1,6 +1,7 @@
 #ifndef _PLAN_CONTAINER_H_
 #define _PLAN_CONTAINER_H_
 
+#include <algorithm>
 #include <Eigen/Eigen>
 #include <vector>
 #include <legbot_runtime/runtime.hpp>
@@ -64,6 +65,7 @@ namespace scan_planner
 
     Eigen::Vector3d getPosition(double t)
     {
+      t = std::clamp(t, 0.0, global_duration_);
       if (t >= -1e-3 && t <= local_start_time_)
       {
         return global_traj_.evaluate(t - time_increase_ + last_time_inc_);
@@ -82,6 +84,7 @@ namespace scan_planner
 
     Eigen::Vector3d getVelocity(double t)
     {
+      t = std::clamp(t, 0.0, global_duration_);
       if (t >= -1e-3 && t <= local_start_time_)
       {
         return global_traj_.evaluateVel(t);
@@ -100,6 +103,7 @@ namespace scan_planner
 
     Eigen::Vector3d getAcceleration(double t)
     {
+      t = std::clamp(t, 0.0, global_duration_);
       if (t >= -1e-3 && t <= local_start_time_)
       {
         return global_traj_.evaluateAcc(t);

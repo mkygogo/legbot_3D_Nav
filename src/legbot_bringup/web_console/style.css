@@ -40,6 +40,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; pa
   background: #0b1621;
   height: max(530px, calc(100dvh - 124px));
 }
+.map.camera-disabled { --camera-width: 0px; }
 .viewport, canvas { width: 100%; height: 100%; display: block; }
 .viewport { cursor: grab; touch-action: none; }
 .viewport.picking { cursor: crosshair; }

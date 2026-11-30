@@ -241,7 +241,10 @@ function updateState() {
   const cloudStatus = state?.rgb_live && rgbSeq ? '相机 RGB' :
     state?.cloud_live ? '高度着色' : '等待点云';
   ui['cloud-status'].textContent = connected ?
-    [slamLabels[state?.slam], cloudStatus].filter(Boolean).join(' · ') : '等待点云';
+    [state?.robot_label, slamLabels[state?.slam], cloudStatus].filter(Boolean).join(' · ') : '等待点云';
+  const cameraDisabled = state?.camera_enabled === false;
+  ui['camera-panel'].hidden = cameraDisabled;
+  ui.map.classList.toggle('camera-disabled', cameraDisabled);
   ui['frame-label'].textContent = state?.frame?.toUpperCase() ?? 'ODOM';
   ui['point-count'].textContent = state?.points ? state.points.toLocaleString() : '—';
   const mission = {
@@ -417,6 +420,10 @@ function showCameraStatus(live) {
 }
 
 async function refreshCamera() {
+  if (state?.camera_enabled === false) {
+    setTimeout(refreshCamera, 1000);
+    return;
+  }
   try {
     const response = await fetch('/api/camera?after=' + cameraSequence,
       { signal: AbortSignal.timeout(2500) });
