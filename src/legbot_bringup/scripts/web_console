@@ -1,0 +1,364 @@
+#!/usr/bin/python3
+"""Serve a local browser view of the Legbot navigation ROS graph."""
+import json
+import math
+import mimetypes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Lock, Thread
+import time
+from urllib.parse import urlsplit
+
+from ament_index_python.packages import get_package_share_directory
+import cv2
+from cv_bridge import CvBridge, CvBridgeError
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry
+import numpy as np
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from sensor_msgs.msg import Image, PointCloud2, PointField
+from std_msgs.msg import Bool
+from visualization_msgs.msg import Marker
+
+
+def xyz(point):
+    return [point.x, point.y, point.z]
+
+
+def pack_cloud(msg, limit):
+    fields = {field.name: field for field in msg.fields}
+    scalar = {PointField.FLOAT32: 'f4', PointField.FLOAT64: 'f8'}
+    step = max(1, math.ceil(msg.width * msg.height / limit))
+    indices = np.arange(0, msg.width * msg.height, step)
+    columns = []
+    for axis in 'xyz':
+        field = fields[axis]
+        dtype = np.dtype(('>' if msg.is_bigendian else '<') + scalar[field.datatype])
+        if field.count != 1 or field.offset + dtype.itemsize > msg.point_step:
+            raise ValueError(f'invalid {axis} field')
+        image = np.ndarray((msg.height, msg.width), dtype=dtype, buffer=msg.data,
+                           offset=field.offset, strides=(msg.row_step, msg.point_step))
+        columns.append(image[indices // msg.width, indices % msg.width])
+    points = np.stack(columns, axis=1).astype('<f4')
+    return points[np.isfinite(points).all(axis=1)].tobytes()
+
+
+def fit_ground(cloud, position):
+    points = np.frombuffer(cloud, dtype='<f4').reshape(-1, 3) - position
+    nearby = points[(np.linalg.norm(points[:, :2], axis=1) <= 9)
+                    & (points[:, 2] > -1.6) & (points[:, 2] < -0.10)]
+    if len(nearby) < 12:
+        return None
+
+    # Keep the lowest return in each cell so densely sampled walls do not
+    # outweigh the ground. The fit is local to the robot in the odom frame.
+    lowest_first = nearby[nearby[:, 2].argsort()]
+    cells = np.floor(lowest_first[:, :2] / 0.5).astype(int)
+    _, indices = np.unique(cells, axis=0, return_index=True)
+    samples = lowest_first[indices]
+    if len(samples) < 12:
+        return None
+
+    xy, z = samples[:, :2], samples[:, 2]
+    design = np.column_stack((xy, np.ones(len(xy))))
+    rng = np.random.default_rng(0)
+    best = None
+    best_score = 0
+    for _ in range(56):
+        sample = rng.choice(len(samples), 3, replace=False)
+        if abs(np.linalg.det(design[sample])) < 0.2:
+            continue
+        slope_x, slope_y, height = np.linalg.solve(design[sample], z[sample])
+        if math.hypot(slope_x, slope_y) > 0.5 or not -1.2 < height < -0.12:
+            continue
+        inliers = np.abs(design @ (slope_x, slope_y, height) - z) < 0.10
+        score = np.count_nonzero(inliers)
+        if score > best_score:
+            best, best_score = inliers, score
+    if best_score < max(10, len(samples) * 0.25):
+        return None
+    slope_x, slope_y, height = np.linalg.lstsq(design[best], z[best], rcond=None)[0]
+    if math.hypot(slope_x, slope_y) > 0.5 or not -1.2 < height < -0.12:
+        return None
+    px, py, pz = position
+    return {'point': [px, py, pz + height], 'normal': [-slope_x, -slope_y, 1.0]}
+
+
+class Console(Node):
+    def __init__(self):
+        super().__init__('web_console')
+        self.bind = self.declare_parameter('bind', '127.0.0.1').value
+        self.port = self.declare_parameter('port', 8765).value
+        self.frame = self.declare_parameter('frame_id', 'odom').value
+        self.max_points = max(1, self.declare_parameter('max_points', 45000).value)
+        self.period = 1.0 / max(0.1, self.declare_parameter('cloud_hz', 5.0).value)
+        self.lock = Lock()
+        self.pose = None
+        self.pose_time = self.cloud_time = self.path_time = 0.0
+        self.cloud = b''
+        self.sequence = 0
+        self.ground = None
+        self.camera = b''
+        self.camera_sequence = 0
+        self.camera_time = self.last_camera_attempt = 0.0
+        self.cv_bridge = CvBridge()
+        self.path = []
+        self.ready = False
+        self.goal = None
+        self.mission = 'idle'
+        self.goal_stamp = None
+        self.goal_time = 0.0
+        self.last_cloud_attempt = 0.0
+
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.goals = self.create_publisher(PoseStamped, '/scan/waypoint_input', 1)
+        self.create_subscription(PointCloud2, '/fast_lio/cloud_registered',
+                                 self.on_cloud, qos_profile_sensor_data)
+        self.create_subscription(Image, '/go2/front_camera/image',
+                                 self.on_camera, qos_profile_sensor_data)
+        self.create_subscription(Odometry, '/fast_lio/odometry_base',
+                                 self.on_pose, qos_profile_sensor_data)
+        self.create_subscription(Marker, '/local_planner/optimal_path', self.on_path, 2)
+        self.create_subscription(Bool, '/go2/demo_ready', self.on_ready, latched)
+        self.create_subscription(PoseStamped, '/scan/goal', self.on_goal, 10)
+        self.create_subscription(PoseStamped, '/scan/goal_stop_ack', self.on_arrival, 10)
+
+    def on_cloud(self, msg):
+        now = time.monotonic()
+        if (msg.header.frame_id != self.frame or not msg.width or not msg.height
+                or now - self.last_cloud_attempt < self.period):
+            return
+        self.last_cloud_attempt = now
+        try:
+            points = pack_cloud(msg, self.max_points)
+        except (KeyError, ValueError, TypeError) as exc:
+            self.get_logger().warning(f'Cannot decode registered cloud: {exc}', throttle_duration_sec=5)
+            return
+        if points:
+            with self.lock:
+                position = self.pose['position'] if self.pose else None
+            ground = fit_ground(points, position) if position is not None else None
+            with self.lock:
+                self.cloud = points
+                self.cloud_time = now
+                self.sequence += 1
+                self.ground = ground
+
+    def on_camera(self, msg):
+        now = time.monotonic()
+        if now - self.last_camera_attempt < 0.08:
+            return
+        self.last_camera_attempt = now
+        try:
+            frame = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            success, encoded = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        except (CvBridgeError, cv2.error, ValueError) as exc:
+            self.get_logger().warning(f'Cannot encode front camera: {exc}', throttle_duration_sec=5)
+            return
+        if success:
+            with self.lock:
+                self.camera = encoded.tobytes()
+                self.camera_sequence += 1
+                self.camera_time = now
+
+    def on_pose(self, msg):
+        if msg.header.frame_id != self.frame:
+            return
+        position = xyz(msg.pose.pose.position)
+        q = msg.pose.pose.orientation
+        if not all(math.isfinite(v) for v in (*position, q.x, q.y, q.z, q.w)):
+            return
+        yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
+        velocity = msg.twist.twist.linear
+        speed = math.hypot(velocity.x, velocity.y)
+        with self.lock:
+            self.pose = {'position': position, 'yaw': yaw,
+                         'speed': speed if math.isfinite(speed) else None}
+            self.pose_time = time.monotonic()
+
+    def on_path(self, msg):
+        if msg.header.frame_id != self.frame or msg.type != Marker.LINE_STRIP:
+            return
+        points = [xyz(p) for p in msg.points[::max(1, math.ceil(len(msg.points) / 300))]]
+        with self.lock:
+            self.path = [p for p in points if all(math.isfinite(v) for v in p)]
+            self.path_time = time.monotonic()
+            if self.mission == 'planning' and self.path:
+                self.mission = 'moving'
+
+    def on_ready(self, msg):
+        with self.lock:
+            self.ready = msg.data
+
+    def on_goal(self, msg):
+        if msg.header.frame_id != self.frame:
+            return
+        goal = xyz(msg.pose.position)
+        if all(math.isfinite(v) for v in goal):
+            with self.lock:
+                self.goal = goal
+                self.goal_stamp = (msg.header.stamp.sec, msg.header.stamp.nanosec)
+                self.goal_time = time.monotonic()
+                self.mission = 'planning'
+                self.path = []
+
+    def on_arrival(self, msg):
+        with self.lock:
+            if (msg.header.stamp.sec, msg.header.stamp.nanosec) == self.goal_stamp:
+                self.mission = 'arrived'
+                self.path = []
+
+    def is_ready(self, now):
+        return (self.ready and self.pose is not None and now - self.pose_time < 3
+                and now - self.cloud_time < 3 and self.goals.get_subscription_count() > 0)
+
+    def snapshot(self):
+        now = time.monotonic()
+        with self.lock:
+            mission = self.mission
+            if mission == 'planning' and now - self.goal_time > 8:
+                mission = 'no_plan'
+            return {
+                'frame': self.frame, 'pose': self.pose, 'ready': self.is_ready(now),
+                'cloud_live': now - self.cloud_time < 3,
+                'cloud_seq': self.sequence, 'points': len(self.cloud) // 12,
+                'ground': self.ground,
+                'goal': self.goal, 'mission': mission,
+                'path': self.path if now - self.path_time < 4 and self.mission != 'arrived' else [],
+            }
+
+    def send_goal(self, x, y):
+        with self.lock:
+            if not self.is_ready(time.monotonic()):
+                return False
+            px, py, _ = self.pose['position']
+            yaw = math.atan2(y - py, x - px)
+            msg = PoseStamped()
+            msg.header.frame_id = self.frame
+            msg.header.stamp = self.get_clock().now().to_msg()
+            # Match RViz's 2D Goal Pose. SCAN chooses its own planning height
+            # and treats a negative Z below -0.1 as an invalid manual input.
+            msg.pose.position.x, msg.pose.position.y = x, y
+            msg.pose.position.z = 0.0
+            msg.pose.orientation.z, msg.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+            self.goals.publish(msg)
+            return True
+
+
+class Handler(BaseHTTPRequestHandler):
+    assets = {'/': 'index.html', '/style.css': 'style.css', '/app.js': 'app.js',
+              '/vendor/three.min.js': 'vendor/three.min.js'}
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(4)
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def reply(self, code, content=b'', kind='application/json', **headers):
+        try:
+            self.send_response(code)
+            self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(content)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            for key, value in headers.items():
+                self.send_header(key, str(value))
+            self.end_headers()
+            if content:
+                self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+
+    def json(self, code, value):
+        self.reply(code, json.dumps(value, allow_nan=False).encode())
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == '/api/state':
+            self.json(200, self.server.console.snapshot())
+        elif url.path == '/api/cloud':
+            console = self.server.console
+            with console.lock:
+                cloud, sequence = console.cloud, console.sequence
+            if not cloud or url.query == f'after={sequence}':
+                self.reply(204)
+            else:
+                self.reply(200, cloud, 'application/octet-stream', **{'X-Cloud-Seq': sequence})
+        elif url.path == '/api/camera':
+            console = self.server.console
+            with console.lock:
+                image, sequence = console.camera, console.camera_sequence
+                live = time.monotonic() - console.camera_time < 2
+            if not image or not live or url.query == f'after={sequence}':
+                self.reply(204, **{'X-Camera-Live': int(live)})
+            else:
+                self.reply(200, image, 'image/jpeg', **{'X-Camera-Seq': sequence})
+        elif url.path in self.assets:
+            asset = self.assets[url.path]
+            self.reply(200, self.server.asset_root.joinpath(asset).read_bytes(),
+                       mimetypes.guess_type(asset)[0] or 'application/octet-stream')
+        else:
+            self.json(404, {'error': '页面不存在'})
+
+    def do_POST(self):
+        if self.path != '/api/goal':
+            self.json(404, {'error': '接口不存在'})
+            return
+        origin = self.headers.get('Origin')
+        if origin and origin != f"http://{self.headers.get('Host')}":
+            self.json(403, {'error': '请从本控制台发送目标'})
+            return
+        if self.headers.get_content_type() != 'application/json':
+            self.json(415, {'error': '需要 JSON 目标坐标'})
+            return
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 1024:
+                raise ValueError
+            data = json.loads(self.rfile.read(size))
+            x, y = data['x'], data['y']
+            if not all(type(v) in (float, int) and math.isfinite(v) and abs(v) < 10000
+                       for v in (x, y)):
+                raise ValueError
+        except (ValueError, TypeError, KeyError, OverflowError, TimeoutError):
+            self.json(400, {'error': '目标坐标无效'})
+            return
+        if self.server.console.send_goal(float(x), float(y)):
+            self.json(202, {'accepted': True})
+        else:
+            self.json(409, {'error': '导航尚未就绪，请等待实时定位和点云'})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = False
+
+
+def main():
+    rclpy.init()
+    node = Console()
+    try:
+        with Server((node.bind, node.port), Handler) as server:
+            server.console = node
+            server.asset_root = Path(get_package_share_directory('legbot_bringup')) / 'web_console'
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            node.get_logger().info(f'Web console listening on http://{node.bind}:{node.port}')
+            try:
+                rclpy.spin(node)
+            except (KeyboardInterrupt, ExternalShutdownException):
+                pass
+            finally:
+                server.shutdown()
+                thread.join()
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

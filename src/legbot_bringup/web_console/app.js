@@ -1,0 +1,443 @@
+'use strict';
+
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+} catch (error) {
+  ui.viewport.classList.add('error');
+  ui.viewport.textContent = '浏览器无法启动 WebGL，请启用硬件加速。';
+  ui.status.textContent = '地图不可用';
+  throw error;
+}
+
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.7));
+ui.viewport.append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b1621);
+const camera = new THREE.PerspectiveCamera(52, 1, 0.04, 240);
+const center = new THREE.Vector3();
+const spherical = new THREE.Spherical(17, 0.82, 0.47);
+const fpsPosition = new THREE.Vector3();
+const fpsTarget = new THREE.Vector3();
+let fpsYaw = 0;
+let fpsPitch = 0;
+const gridSize = 32;
+const grid = new THREE.GridHelper(gridSize, gridSize, 0x35596c, 0x1d3546);
+grid.visible = false;
+scene.add(grid);
+const robot = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0),
+  new THREE.Vector3(), 0.85, 0x61eee2, 0.30, 0.24);
+robot.visible = false;
+scene.add(robot);
+
+const goal = new THREE.Group();
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.31, 36),
+  new THREE.MeshBasicMaterial({ color: 0xffba70, side: THREE.DoubleSide }));
+ring.rotation.x = -Math.PI / 2;
+goal.add(ring);
+goal.add(new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 8),
+  new THREE.MeshBasicMaterial({ color: 0xffba70 })));
+goal.visible = false;
+scene.add(goal);
+
+const pathGeometry = new THREE.BufferGeometry();
+const pathAttribute = new THREE.BufferAttribute(new Float32Array(300 * 3), 3);
+pathGeometry.setAttribute('position', pathAttribute);
+pathGeometry.setDrawRange(0, 0);
+const pathLine = new THREE.Line(pathGeometry, new THREE.LineBasicMaterial({ color: 0xa8b7ff }));
+pathLine.frustumCulled = false;
+scene.add(pathLine);
+
+const frames = [];
+const ray = new THREE.Raycaster();
+const up = new THREE.Vector3(0, 1, 0);
+const floor = new THREE.Plane();
+ray.params.Points.threshold = 0.10;
+const directions = new THREE.Vector3();
+const pointer = new THREE.Vector2();
+const cameraKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
+const pressed = new Set();
+const keyboardRight = new THREE.Vector3();
+const keyboardMove = new THREE.Vector3();
+let movementFrame = 0;
+let movementTime = 0;
+let state;
+let connected = false;
+let sending = false;
+let viewMode = 'orbit';
+let initialFocus = false;
+let pending = null;
+let lastPick = null;
+let drag = null;
+let cloudSeq = 0;
+let cameraSequence = 0;
+let cameraUrl = null;
+
+function world(out, xyz) {
+  return out.set(xyz[0], xyz[2], -xyz[1]);
+}
+
+function adjustCamera() {
+  if (viewMode === 'fps') {
+    const horizontal = Math.cos(fpsPitch);
+    fpsTarget.set(horizontal * Math.cos(fpsYaw), Math.sin(fpsPitch), -horizontal * Math.sin(fpsYaw));
+    camera.position.copy(fpsPosition);
+    camera.lookAt(fpsTarget.add(fpsPosition));
+    return;
+  }
+  camera.position.setFromSpherical(spherical).add(center);
+  camera.lookAt(center);
+}
+
+function moveCamera(now) {
+  movementFrame = 0;
+  if (!pressed.size) return;
+  const elapsed = Math.min(0.05, (now - movementTime) / 1000);
+  movementTime = now;
+  const right = Number(pressed.has('KeyD')) - Number(pressed.has('KeyA'));
+  const ahead = Number(pressed.has('KeyW')) - Number(pressed.has('KeyS'));
+  const rise = Number(pressed.has('KeyE')) - Number(pressed.has('KeyQ'));
+  keyboardRight.setFromMatrixColumn(camera.matrixWorld, 0);
+  keyboardRight.y = 0;
+  keyboardRight.normalize();
+  keyboardMove.crossVectors(up, keyboardRight).multiplyScalar(ahead);
+  keyboardMove.addScaledVector(keyboardRight, right).addScaledVector(up, rise).normalize();
+  const position = viewMode === 'fps' ? fpsPosition : center;
+  const speed = viewMode === 'fps' ? 2.5 : THREE.MathUtils.clamp(spherical.radius * 0.35, 1.5, 12);
+  position.addScaledVector(keyboardMove, elapsed * speed);
+  draw();
+  movementFrame = requestAnimationFrame(moveCamera);
+}
+
+function draw() {
+  adjustCamera();
+  robot.visible = Boolean(state?.pose) &&
+    (viewMode !== 'fps' || camera.position.distanceToSquared(robot.position) > 1);
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const { clientWidth, clientHeight } = ui.viewport;
+  if (!clientWidth || !clientHeight) return;
+  renderer.setSize(clientWidth, clientHeight);
+  camera.aspect = clientWidth / clientHeight;
+  camera.updateProjectionMatrix();
+  draw();
+}
+new ResizeObserver(resize).observe(ui.viewport);
+
+function setView(mode) {
+  if (viewMode === mode) return;
+  viewMode = mode;
+  camera.fov = mode === 'fps' ? 68 : 52;
+  camera.updateProjectionMatrix();
+  for (const name of ['orbit', 'overhead', 'fps']) {
+    ui[name].setAttribute('aria-pressed', String(name === mode));
+  }
+  const hints = {
+    orbit: '单击设目标 · 拖动旋转 · 滚轮缩放 · 右键平移',
+    overhead: '单击设目标 · 拖动平移 · 滚轮缩放',
+    fps: '单击设目标 · 拖动转头 · 滚轮前后移动',
+  };
+  ui['map-hint'].textContent = hints[mode];
+  if (mode === 'fps') {
+    focus();
+    return;
+  }
+  spherical.phi = mode === 'overhead' ? 0.012 : 0.82;
+  spherical.theta = mode === 'overhead' ? 0 : 0.47;
+  draw();
+}
+
+function focus() {
+  const pose = state?.pose;
+  if (viewMode === 'fps') {
+    if (pose) world(fpsPosition, pose.position);
+    else fpsPosition.copy(center);
+    fpsYaw = pose?.yaw ?? 0;
+    fpsPitch = -0.14;
+    fpsPosition.x += 0.32 * Math.cos(fpsYaw);
+    fpsPosition.z -= 0.32 * Math.sin(fpsYaw);
+    fpsPosition.y += 0.20;
+  } else {
+    if (pose) world(center, pose.position);
+    spherical.radius = viewMode === 'overhead' ? 15 : 17;
+  }
+  draw();
+}
+
+function feedback(message, error = false) {
+  ui.feedback.textContent = message;
+  ui.feedback.classList.toggle('error', error);
+}
+
+function updateGround() {
+  const ground = connected && state?.cloud_live && state.ground;
+  grid.visible = Boolean(ground);
+  if (!ground) return;
+  world(grid.position, ground.point);
+  world(floor.normal, ground.normal).normalize();
+  floor.setFromNormalAndCoplanarPoint(floor.normal, grid.position);
+  grid.quaternion.setFromUnitVectors(up, floor.normal);
+}
+
+function updateGoal() {
+  ui.viewport.classList.toggle('picking', Boolean(connected && state?.ready && !sending));
+  const target = pending ?? state?.goal;
+  ui['target-x'].textContent = target ? target[0].toFixed(2) : '—';
+  ui['target-y'].textContent = target ? target[1].toFixed(2) : '—';
+  goal.visible = false;
+  if (!target) return;
+
+  const normal = grid.visible ? floor.normal : up;
+  if (lastPick && Math.hypot(target[0] - lastPick.x, target[1] + lastPick.z) < 0.001) {
+    goal.position.copy(lastPick);
+  } else if (grid.visible) {
+    const [x, y] = target;
+    const height = -(floor.constant + normal.x * x - normal.z * y) / normal.y;
+    world(goal.position, [x, y, height]);
+  } else {
+    return;
+  }
+  goal.position.addScaledVector(normal, 0.06);
+  goal.quaternion.setFromUnitVectors(up, normal);
+  goal.visible = true;
+}
+
+function updateState() {
+  updateGround();
+  const online = connected && state?.ready;
+  ui.status.textContent = online ? '导航就绪' : connected ? '等待导航' : '连接已断开';
+  ui['status-light'].className = online ? 'online' : connected ? '' : 'offline';
+  ui['cloud-status'].textContent = state?.cloud_live && connected ? '实时' : '等待点云';
+  ui['frame-label'].textContent = state?.frame?.toUpperCase() ?? 'ODOM';
+  ui['point-count'].textContent = state?.points ? state.points.toLocaleString() : '—';
+  const mission = {
+    idle: '待命', planning: '规划中', no_plan: '未收到轨迹', moving: '执行中', arrived: '已到达',
+  };
+  ui.mission.textContent = mission[state?.mission] ?? '—';
+  const pose = state?.pose;
+  if (pose) {
+    world(robot.position, pose.position);
+    robot.position.y += 0.11;
+    robot.setDirection(directions.set(Math.cos(pose.yaw), 0, -Math.sin(pose.yaw)));
+    ui.position.textContent = `${pose.position[0].toFixed(2)}, ${pose.position[1].toFixed(2)} m`;
+    ui.speed.textContent = pose.speed === null ? '—' : `${pose.speed.toFixed(2)} m/s`;
+    if (!initialFocus) {
+      initialFocus = true;
+      focus();
+    }
+  }
+  const path = state?.path ?? [];
+  path.forEach(([x, y, z], i) => pathAttribute.setXYZ(i, x, z + 0.05, -y));
+  pathAttribute.needsUpdate = true;
+  pathGeometry.setDrawRange(0, path.length);
+  updateGoal();
+}
+
+function displayCloud(buffer) {
+  const points = new Float32Array(buffer);
+  const colors = new Float32Array(points.length);
+  for (let i = 0; i < points.length; i += 3) {
+    const y = points[i + 1];
+    const z = points[i + 2];
+    points[i + 1] = z;
+    points[i + 2] = -y;
+    const height = Math.max(0, Math.min(1, (z - grid.position.y) / 3));
+    colors[i] = 0.32 + height * 0.57;
+    colors[i + 1] = 0.66 + height * 0.23;
+    colors[i + 2] = 0.96 - height * 0.15;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const layer = new THREE.Points(geometry, new THREE.PointsMaterial({
+    size: 0.055, vertexColors: true, transparent: true, opacity: 0.79, depthWrite: false,
+  }));
+  scene.add(layer);
+  frames.push(layer);
+  const limit = Math.max(2, Math.min(7, Math.floor(100000 / (points.length / 3))));
+  while (frames.length > limit) {
+    const oldest = frames.shift();
+    scene.remove(oldest);
+    oldest.geometry.dispose();
+    oldest.material.dispose();
+  }
+  frames.forEach((frame, i) => { frame.material.opacity = 0.24 + 0.55 * (i + 1) / frames.length; });
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('/api/state', { signal: AbortSignal.timeout(2500) });
+    if (!response.ok) throw new Error('state');
+    state = await response.json();
+    connected = true;
+    updateGround();
+    if (state.cloud_seq && state.cloud_seq !== cloudSeq) {
+      const cloud = await fetch(`/api/cloud?after=${cloudSeq}`, { signal: AbortSignal.timeout(2500) });
+      if (cloud.status === 200) {
+        displayCloud(await cloud.arrayBuffer());
+        cloudSeq = Number(cloud.headers.get('X-Cloud-Seq'));
+      }
+    }
+  } catch {
+    connected = false;
+  } finally {
+    updateState();
+    draw();
+    setTimeout(refresh, 175);
+  }
+}
+
+function showCameraStatus(live) {
+  ui['camera-status'].textContent = live ? '实时' : '等待画面';
+  ui['camera-status'].classList.toggle('live', live);
+  ui['camera-image'].hidden = !live;
+  ui['camera-placeholder'].hidden = live;
+}
+
+async function refreshCamera() {
+  try {
+    const response = await fetch('/api/camera?after=' + cameraSequence,
+      { signal: AbortSignal.timeout(2500) });
+    if (response.status === 200) {
+      const nextUrl = URL.createObjectURL(await response.blob());
+      ui['camera-image'].src = nextUrl;
+      if (cameraUrl) URL.revokeObjectURL(cameraUrl);
+      cameraUrl = nextUrl;
+      cameraSequence = Number(response.headers.get('X-Camera-Seq'));
+      showCameraStatus(true);
+    } else {
+      showCameraStatus(response.headers.get('X-Camera-Live') === '1' && Boolean(cameraUrl));
+    }
+  } catch {
+    showCameraStatus(false);
+  } finally {
+    setTimeout(refreshCamera, 120);
+  }
+}
+
+function pickLocation(event) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.set(2 * (event.clientX - rect.left) / rect.width - 1,
+    1 - 2 * (event.clientY - rect.top) / rect.height);
+  ray.setFromCamera(pointer, camera);
+
+  // Prefer a visible LiDAR return. In gaps, intersect the fitted local ground
+  // patch so the user can still navigate across sparsely sampled floor.
+  const [hit] = ray.intersectObjects(frames.slice(-2), false);
+  if (hit) {
+    return new THREE.Vector3().fromBufferAttribute(
+      hit.object.geometry.getAttribute('position'), hit.index);
+  }
+  if (!grid.visible) return null;
+  const location = ray.ray.intersectPlane(floor, new THREE.Vector3());
+  if (!location) return null;
+  const local = grid.worldToLocal(location.clone());
+  return Math.max(Math.abs(local.x), Math.abs(local.z)) <= gridSize / 2 ? location : null;
+}
+
+async function choose(event) {
+  if (!connected || !state?.ready || sending) return;
+  const location = pickLocation(event);
+  if (!location) {
+    feedback('未选中点云或地面，请在地图内点击。', true);
+    return;
+  }
+  const previousPick = lastPick;
+  lastPick = location;
+  pending = [location.x, -location.z];
+  sending = true;
+  feedback('正在发送目标…');
+  updateGoal();
+  draw();
+  try {
+    const response = await fetch('/api/goal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ x: pending[0], y: pending[1] }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+    feedback('目标已发送');
+  } catch (error) {
+    lastPick = previousPick;
+    feedback(error.name === 'TimeoutError' ? '发送超时，请先检查任务状态' : error.message, true);
+  } finally {
+    pending = null;
+    sending = false;
+    updateGoal();
+    draw();
+  }
+}
+
+ui.viewport.addEventListener('contextmenu', event => event.preventDefault());
+ui.viewport.addEventListener('pointerdown', event => {
+  if (drag || (event.button !== 0 && event.button !== 2)) return;
+  drag = { id: event.pointerId, button: event.button, x: event.clientX, y: event.clientY, moved: false };
+  ui.viewport.setPointerCapture(event.pointerId);
+});
+ui.viewport.addEventListener('pointermove', event => {
+  if (drag?.id !== event.pointerId) return;
+  const dx = event.clientX - drag.x;
+  const dy = event.clientY - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+  drag.moved = true;
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  if (viewMode === 'fps') {
+    fpsYaw -= dx * 0.005;
+    fpsPitch = THREE.MathUtils.clamp(fpsPitch - dy * 0.005, -1.45, 1.45);
+  } else if (viewMode === 'overhead' || drag.button === 2 || event.shiftKey) {
+    const scale = 2 * spherical.radius * Math.tan(camera.fov * Math.PI / 360) / ui.viewport.clientHeight;
+    const right = directions.setFromMatrixColumn(camera.matrixWorld, 0);
+    right.y = 0;
+    right.normalize();
+    center.addScaledVector(right, -dx * scale);
+    center.addScaledVector(directions.cross(camera.up), -dy * scale);
+  } else {
+    spherical.theta -= dx * 0.008;
+    spherical.phi = Math.max(0.10, Math.min(1.49, spherical.phi - dy * 0.008));
+  }
+  draw();
+});
+ui.viewport.addEventListener('pointerup', event => {
+  if (drag?.id !== event.pointerId) return;
+  if (!drag.moved && drag.button === 0 &&
+      Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) choose(event);
+  drag = null;
+});
+ui.viewport.addEventListener('pointercancel', () => { drag = null; });
+ui.viewport.addEventListener('wheel', event => {
+  event.preventDefault();
+  if (viewMode === 'fps') {
+    fpsPosition.addScaledVector(camera.getWorldDirection(directions),
+      -THREE.MathUtils.clamp(event.deltaY, -120, 120) * 0.007);
+  } else {
+    spherical.radius = Math.max(2, Math.min(95, spherical.radius * Math.exp(event.deltaY * 0.0014)));
+  }
+  draw();
+}, { passive: false });
+
+ui.orbit.onclick = () => setView('orbit');
+ui.overhead.onclick = () => setView('overhead');
+ui.fps.onclick = () => {
+  if (viewMode === 'fps') focus();
+  else setView('fps');
+};
+ui.focus.onclick = focus;
+window.addEventListener('keydown', event => {
+  if (!cameraKeys.has(event.code) || event.altKey || event.ctrlKey || event.metaKey ||
+      event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+  event.preventDefault();
+  pressed.add(event.code);
+  if (!movementFrame) {
+    movementTime = performance.now();
+    movementFrame = requestAnimationFrame(moveCamera);
+  }
+});
+window.addEventListener('keyup', event => pressed.delete(event.code));
+window.addEventListener('blur', () => pressed.clear());
+refresh();
+refreshCamera();

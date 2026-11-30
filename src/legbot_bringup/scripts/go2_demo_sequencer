@@ -36,6 +36,7 @@ class DemoSequencer(Node):
         self.mission_complete = False
         self.state = 'waiting_for_joint_states'
         self.state_started = time.monotonic()
+        self.rl_pulse_started = None
         self.last_wait_log = 0.0
 
         latched = QoSProfile(depth=1)
@@ -141,13 +142,18 @@ class DemoSequencer(Node):
                 self.enter('stop_pulse')
             elif self.plan_seen:
                 self.get_logger().info('SCAN trajectory accepted: enabling configured RL walking policy')
+                self.rl_pulse_started = self.get_clock().now()
                 self.enter('rl_pulse')
         elif self.state == 'rl_pulse':
             if self.mission_complete:
                 self.enter('stop_pulse')
                 return
             self.publish_mode(3)
-            if elapsed >= self.pulse_seconds:
+            # A new goal can arrive while FixedStand is interpolating. That
+            # controller rejects mode 3 for its first 1.8 controller seconds.
+            # Use the ROS clock so the pulse covers that window at low Gazebo RTF.
+            elapsed_ros = (self.get_clock().now() - self.rl_pulse_started).nanoseconds * 1e-9
+            if elapsed >= self.pulse_seconds and elapsed_ros >= 2.2:
                 self.enter('running')
         elif self.state == 'running' and self.mission_complete:
             # The execution adapter has already latched cmd_vel to zero. Keep

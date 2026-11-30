@@ -250,20 +250,24 @@
   <xacro:foot_force_sensor name="RR" suffix="foot_fixed"/>
 
   <xacro:arg name="EXTERNAL_SENSORS" default="false"/>
+  <xacro:arg name="ENABLE_FRONT_CAMERA" default="false"/>
+  <xacro:property name="web_front_camera" value="${'$(arg ENABLE_FRONT_CAMERA)' in ['true', '1']}"/>
   <xacro:if value="$(arg EXTERNAL_SENSORS)">
     <xacro:include filename="$(find gz_quadruped_playground)/models/D435/model.xacro"/>
 
     <xacro:d435 camID="1" name="d435">
       <origin rpy="0 0.1 0" xyz="0.28 0 0.093"/>
     </xacro:d435>
+  </xacro:if>
 
+  <xacro:if value="${web_front_camera or '$(arg EXTERNAL_SENSORS)' in ['true', '1']}">
     <gazebo reference="front_camera">
       <sensor name="front_camera" type="camera">
         <camera>
           <horizontal_fov>2.094</horizontal_fov>
           <image>
-            <width>1280</width>
-            <height>720</height>
+            <width>${640 if web_front_camera else 1280}</width>
+            <height>${360 if web_front_camera else 720}</height>
           </image>
           <clip>
             <near>0.1</near>
@@ -281,11 +285,13 @@
           <camera_info_topic>camera/camera_info</camera_info_topic>
         </camera>
         <always_on>true</always_on>
-        <update_rate>15</update_rate>
-        <visualize>true</visualize>
-        <topic>camera/image</topic>
+        <update_rate>${10 if web_front_camera else 15}</update_rate>
+        <visualize>${'false' if web_front_camera else 'true'}</visualize>
+        <topic>${'/go2/front_camera/image' if web_front_camera else 'camera/image'}</topic>
       </sensor>
     </gazebo>
+  </xacro:if>
+  <xacro:if value="$(arg EXTERNAL_SENSORS)">
     <gazebo reference="lidar">
       <sensor name='L1_lidar' type='gpu_lidar'>
         <topic>scan</topic>

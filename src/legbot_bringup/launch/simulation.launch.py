@@ -40,6 +40,7 @@ def setup(context):
     description = xacro.process_file(os.path.join(share('go2_description'), 'xacro/robot.xacro'),
                                      mappings={'GAZEBO': 'true', 'CLASSIC': 'false',
                                                'ENABLE_LIDAR': cfg('enable_lidar'),
+                                               'ENABLE_FRONT_CAMERA': cfg('enable_front_camera'),
                                                'controller_config': os.path.join(share('go2_description'), 'config', controller_file)}).toxml()
     world = cfg('world')
     gz_args = ['-r', '-v', '3']
@@ -65,6 +66,8 @@ def setup(context):
         '/livox/imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
     ]
     bridge_remappings = [('/livox/scan/points', '/livox/points_raw')]
+    if cfg('enable_front_camera') == 'true':
+        bridge_arguments.append('/go2/front_camera/image@sensor_msgs/msg/Image[gz.msgs.Image')
     if publish_ground_truth:
         bridge_arguments.append('/go2/odometry@nav_msgs/msg/Odometry[gz.msgs.Odometry')
         bridge_remappings.append(('/go2/odometry', '/Odometry_gazebo'))
@@ -144,6 +147,7 @@ def generate_launch_description():
         DeclareLaunchArgument('gui', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('headless_rendering', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('enable_lidar', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('enable_front_camera', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('require_navigation_data', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('synthetic_stair_cloud', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('synthetic_scene', default_value='stairs', choices=['stairs', 'stairs_obstacles', 'flat']),

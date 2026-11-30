@@ -17,8 +17,9 @@ install(PROGRAMS
   scripts/fastlio_truth_monitor
   scripts/scan_waypoint_mission
   scripts/stair_cloud_sim
+  scripts/web_console
   DESTINATION lib/${PROJECT_NAME})
-install(DIRECTORY launch config models worlds rviz DESTINATION share/${PROJECT_NAME}
+install(DIRECTORY launch config models worlds rviz web_console DESTINATION share/${PROJECT_NAME}
   PATTERN "__pycache__" EXCLUDE
   PATTERN "*.pyc" EXCLUDE)
 ament_package()

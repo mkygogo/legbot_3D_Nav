@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Legbot · 导航控制台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/vendor/three.min.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 23 15 7h5L9 23H4Zm12 0 6-9 6 9H16Z" fill="currentColor"/></svg>
+      <h1>Legbot <span>导航控制台</span></h1>
+    </div>
+    <div class="connection"><i id="status-light"></i><span id="status">连接中</span></div>
+  </header>
+  <main>
+    <section class="map" aria-label="实时点云地图">
+      <div id="viewport" class="viewport"></div>
+      <div class="map-heading">
+        <h2>实时点云</h2>
+        <div><span id="frame-label">ODOM</span><span id="cloud-status">等待数据</span></div>
+      </div>
+      <div class="view-controls" aria-label="地图视图">
+        <button id="orbit" aria-pressed="true">3D</button>
+        <button id="overhead" aria-pressed="false">俯视</button>
+        <button id="fps" aria-pressed="false" title="第一人称视角">FPS</button>
+        <button id="focus" title="回到机器人位置">居中</button>
+      </div>
+      <div class="map-footer">
+        <div class="legend"><span class="robot-key">机器人</span><span class="path-key">规划轨迹</span><span class="goal-key">目标</span></div>
+        <div class="map-instructions">
+          <p id="map-hint">单击设目标 · 拖动旋转 · 滚轮缩放 · 右键平移</p>
+          <p>WASD 平移 · Q 下降 · E 上升</p>
+        </div>
+      </div>
+      <section class="camera-panel" aria-label="机器人前置相机">
+        <header>
+          <h3>前置相机</h3>
+          <span id="camera-status">等待画面</span>
+        </header>
+        <div class="camera-preview">
+          <img id="camera-image" alt="机器人前置相机实时画面" hidden>
+          <span id="camera-placeholder">等待相机连接</span>
+        </div>
+      </section>
+    </section>
+    <aside>
+      <section class="panel task">
+        <h2>导航目标</h2>
+        <p>直接单击点云或地面，即可发送导航目标。</p>
+        <div class="target">
+          <div><span>X</span><strong id="target-x">—</strong><small>m</small></div>
+          <div><span>Y</span><strong id="target-y">—</strong><small>m</small></div>
+        </div>
+        <p class="feedback" id="feedback" role="status"></p>
+      </section>
+      <section class="panel telemetry">
+        <h2>机器人状态</h2>
+        <dl>
+          <div><dt>任务</dt><dd id="mission">待命</dd></div>
+          <div><dt>速度</dt><dd id="speed">—</dd></div>
+          <div><dt>位置 XY</dt><dd id="position">—</dd></div>
+          <div><dt>每帧点数</dt><dd id="point-count">—</dd></div>
+        </dl>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>
