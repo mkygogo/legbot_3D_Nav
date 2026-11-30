@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Lock, Thread
 import time
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from ament_index_python.packages import get_package_share_directory
 import cv2
@@ -109,6 +110,7 @@ class Console(Node):
         self.port = self.declare_parameter('port', 8765).value
         self.slam = self.declare_parameter('slam', 'fast-lio').value
         self.frame = self.declare_parameter('frame_id', 'odom').value
+        self.session_id = uuid4().hex
         self.max_points = max(1, self.declare_parameter('max_points', 45000).value)
         self.period = 1.0 / max(0.1, self.declare_parameter('cloud_hz', 5.0).value)
         self.lock = Lock()
@@ -261,7 +263,8 @@ class Console(Node):
             if mission == 'planning' and now - self.goal_time > 8:
                 mission = 'no_plan'
             return {
-                'frame': self.frame, 'slam': self.slam, 'pose': self.pose, 'ready': self.is_ready(now),
+                'session_id': self.session_id, 'frame': self.frame, 'slam': self.slam,
+                'pose': self.pose, 'ready': self.is_ready(now),
                 'cloud_live': now - self.cloud_time < 3,
                 'cloud_seq': self.sequence, 'points': len(self.cloud) // 12,
                 'rgb_live': now - self.rgb_time < 3,

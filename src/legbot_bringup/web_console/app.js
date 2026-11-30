@@ -51,6 +51,9 @@ scene.add(pathLine);
 
 const frames = [];
 const rgbFrames = [];
+const historyVoxelSize = 0.12;
+const historyLimit = 400000;
+let history = null;
 const ray = new THREE.Raycaster();
 const up = new THREE.Vector3(0, 1, 0);
 const floor = new THREE.Plane();
@@ -116,6 +119,23 @@ function draw() {
   adjustCamera();
   robot.visible = Boolean(state?.pose) &&
     (viewMode !== 'fps' || camera.position.distanceToSquared(robot.position) > 1);
+  const showHistory = Boolean(ui['keep-history'].checked && history?.cells.size);
+  if (history) {
+    const { layer, cells, bounds } = history;
+    layer.visible = showHistory;
+    if (history.dirty) {
+      layer.geometry.setDrawRange(0, cells.size);
+      bounds.getBoundingSphere(layer.geometry.boundingSphere);
+      for (const name of ['position', 'color']) {
+        const attribute = layer.geometry.getAttribute(name);
+        attribute.updateRange.count = cells.size * 3;
+        attribute.needsUpdate = true;
+      }
+      history.dirty = false;
+    }
+  }
+  for (const layer of frames) layer.visible = !showHistory;
+  for (const layer of rgbFrames) layer.visible = !showHistory;
   renderer.render(scene, camera);
 }
 
@@ -277,6 +297,51 @@ function displayCloud(buffer, rgb = false) {
   layers.push(layer);
   const limit = Math.max(2, Math.min(7, Math.floor(100000 / count)));
   trimCloudLayers(layers, limit);
+  if (ui['keep-history'].checked) mergeHistory(layer, rgb);
+}
+
+function mergeHistory(frame, rgb) {
+  if (!history) {
+    const geometry = new THREE.BufferGeometry();
+    for (const name of ['position', 'color']) {
+      const attribute = new THREE.BufferAttribute(new Float32Array(historyLimit * 3), 3);
+      geometry.setAttribute(name, attribute.setUsage(THREE.DynamicDrawUsage));
+    }
+    geometry.setDrawRange(0, 0);
+    geometry.boundingSphere = new THREE.Sphere();
+    const layer = new THREE.Points(geometry, new THREE.PointsMaterial({
+      size: 0.060, vertexColors: true,
+    }));
+    scene.add(layer);
+    history = { layer, cells: new Map(), colored: new Uint8Array(historyLimit),
+      bounds: new THREE.Box3(), point: new THREE.Vector3(), dirty: false };
+  }
+
+  const { layer, cells, colored, bounds, point } = history;
+  const positions = frame.geometry.getAttribute('position').array;
+  const colors = frame.geometry.getAttribute('color').array;
+  const position = layer.geometry.getAttribute('position');
+  const color = layer.geometry.getAttribute('color');
+  const brightness = rgb || state?.slam !== 'fast-livo2-livo' ? 1 : 0.62;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    const key = `${Math.floor(x / historyVoxelSize)},${Math.floor(y / historyVoxelSize)},${Math.floor(z / historyVoxelSize)}`;
+    let index = cells.get(key);
+    if (index === undefined) {
+      if (cells.size >= historyLimit) continue;
+      index = cells.size;
+      cells.set(key, index);
+    } else if (!rgb || colored[index]) {
+      continue;
+    }
+    colored[index] = Number(rgb);
+    position.setXYZ(index, x, y, z);
+    color.setXYZ(index, colors[i] * brightness, colors[i + 1] * brightness, colors[i + 2] * brightness);
+    bounds.expandByPoint(point.set(x, y, z));
+    history.dirty = true;
+  }
+  const count = cells.size.toLocaleString();
+  ui['history-count'].textContent = cells.size >= historyLimit ? `${count} 点（已达上限）` : `${count} 点`;
 }
 
 function trimCloudLayers(layers, limit) {
@@ -292,7 +357,22 @@ async function refresh() {
   try {
     const response = await fetch('/api/state', { signal: AbortSignal.timeout(2500) });
     if (!response.ok) throw new Error('state');
-    state = await response.json();
+    const nextState = await response.json();
+    if (state && (nextState.session_id !== state.session_id ||
+        (!nextState.session_id && nextState.cloud_seq < cloudSeq))) {
+      trimCloudLayers(frames, 0);
+      trimCloudLayers(rgbFrames, 0);
+      cloudSeq = rgbSeq = 0;
+      initialFocus = false;
+      if (history) {
+        scene.remove(history.layer);
+        history.layer.geometry.dispose();
+        history.layer.material.dispose();
+        history = null;
+        ui['history-count'].textContent = '';
+      }
+    }
+    state = nextState;
     connected = true;
     updateGround();
     if (state.cloud_seq && state.cloud_seq !== cloudSeq) {
@@ -362,7 +442,8 @@ function pickLocation(event) {
 
   // Prefer a visible LiDAR return. In gaps, intersect the fitted local ground
   // patch so the user can still navigate across sparsely sampled floor.
-  const [hit] = ray.intersectObjects(frames.slice(-2), false);
+  const points = history?.layer.visible ? [history.layer] : frames.slice(-2);
+  const [hit] = ray.intersectObjects(points, false);
   if (hit) {
     return new THREE.Vector3().fromBufferAttribute(
       hit.object.geometry.getAttribute('position'), hit.index);
@@ -463,6 +544,14 @@ ui.fps.onclick = () => {
   else setView('fps');
 };
 ui.focus.onclick = focus;
+ui['keep-history'].addEventListener('change', event => {
+  if (event.target.checked && !history) {
+    for (const layer of frames) mergeHistory(layer, false);
+    for (const layer of rgbFrames) mergeHistory(layer, true);
+  }
+  ui['history-count'].hidden = !event.target.checked;
+  draw();
+});
 window.addEventListener('keydown', event => {
   if (!cameraKeys.has(event.code) || event.altKey || event.ctrlKey || event.metaKey ||
       event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
