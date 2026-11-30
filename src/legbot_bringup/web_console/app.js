@@ -17,7 +17,11 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b1621);
 const camera = new THREE.PerspectiveCamera(52, 1, 0.04, 240);
 const center = new THREE.Vector3();
-const spherical = new THREE.Spherical(17, 0.82, 0.47);
+const orbitRadius = 8;
+const overheadRadius = 15;
+const orbit = new THREE.Spherical(orbitRadius, 0.82, 0.47);
+const overhead = new THREE.Spherical(overheadRadius, 0.012, 0);
+let spherical = orbit;
 const fpsPosition = new THREE.Vector3();
 const fpsTarget = new THREE.Vector3();
 let fpsYaw = 0;
@@ -167,8 +171,7 @@ function setView(mode) {
     focus();
     return;
   }
-  spherical.phi = mode === 'overhead' ? 0.012 : 0.82;
-  spherical.theta = mode === 'overhead' ? 0 : 0.47;
+  spherical = mode === 'overhead' ? overhead : orbit;
   draw();
 }
 
@@ -184,7 +187,7 @@ function focus() {
     fpsPosition.y += 0.20;
   } else {
     if (pose) world(center, pose.position);
-    spherical.radius = viewMode === 'overhead' ? 15 : 17;
+    spherical.radius = viewMode === 'overhead' ? overheadRadius : orbitRadius;
   }
   draw();
 }
@@ -514,8 +517,9 @@ ui.viewport.addEventListener('pointermove', event => {
     center.addScaledVector(right, -dx * scale);
     center.addScaledVector(directions.cross(camera.up), -dy * scale);
   } else {
-    spherical.theta -= dx * 0.008;
-    spherical.phi = Math.max(0.10, Math.min(1.49, spherical.phi - dy * 0.008));
+    const radiansPerPixel = 0.0045 / Math.sqrt(Math.max(1, spherical.radius / orbitRadius));
+    spherical.theta -= dx * radiansPerPixel;
+    spherical.phi = THREE.MathUtils.clamp(spherical.phi - dy * radiansPerPixel, 0.10, 1.49);
   }
   draw();
 });
