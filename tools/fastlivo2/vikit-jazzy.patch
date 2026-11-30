@@ -1,0 +1,28 @@
+diff --git a/vikit_common/CMakeLists.txt b/vikit_common/CMakeLists.txt
+index 830b48b..8e31361 100644
+--- a/vikit_common/CMakeLists.txt
++++ b/vikit_common/CMakeLists.txt
+@@ -98,8 +98,8 @@ IF(NOT USE_ROS)
+   # In CMake 3.6 and later, reading the LOCATION property from a target is no longer allowed.
+   # GET_TARGET_PROPERTY( FULL_LIBRARY_NAME ${PROJECT_NAME} LOCATION )
+   set(VIKIT_COMMON_LOCATION $<TARGET_FILE:vikit_common>)
+-  SET(vikit_common_LIBRARIES ${FULL_LIBRARY_NAME} )
+-  SET(vikit_common_LIBRARY_DIR ${PROJECT_BINARY_DIR} )
++  SET(vikit_common_LIBRARIES "${CMAKE_INSTALL_PREFIX}/lib/libvikit_common.so")
++  SET(vikit_common_LIBRARY_DIR "${CMAKE_INSTALL_PREFIX}/lib")
+   SET(vikit_common_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/include")
+   CONFIGURE_FILE( ${CMAKE_CURRENT_SOURCE_DIR}/vikit_commonConfig.cmake.in
+       ${CMAKE_CURRENT_BINARY_DIR}/vikit_commonConfig.cmake @ONLY IMMEDIATE )
+diff --git a/vikit_ros/include/vikit/params_helper.h b/vikit_ros/include/vikit/params_helper.h
+index 9e12931..d5110dc 100644
+--- a/vikit_ros/include/vikit/params_helper.h
++++ b/vikit_ros/include/vikit/params_helper.h
+@@ -114,7 +114,7 @@ T getRemoteParam(const rclcpp::Node::SharedPtr &nh, const std::string& remote_no
+     try {
+         auto parameters_client = std::make_shared<rclcpp::SyncParametersClient>(nh, remote_node_name);
+         // Wait briefly for the service to be available
+-        if (parameters_client->wait_for_service(std::chrono::milliseconds(100))) {
++        if (parameters_client->wait_for_service(std::chrono::milliseconds(5000))) {
+             auto values = parameters_client->get_parameters({param_name});
+             if (!values.empty() && values[0].get_type() != rclcpp::ParameterType::PARAMETER_NOT_SET) {
+                 return values[0].get_value<T>();

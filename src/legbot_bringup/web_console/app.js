@@ -50,6 +50,7 @@ pathLine.frustumCulled = false;
 scene.add(pathLine);
 
 const frames = [];
+const rgbFrames = [];
 const ray = new THREE.Raycaster();
 const up = new THREE.Vector3(0, 1, 0);
 const floor = new THREE.Plane();
@@ -71,6 +72,7 @@ let pending = null;
 let lastPick = null;
 let drag = null;
 let cloudSeq = 0;
+let rgbSeq = 0;
 let cameraSequence = 0;
 let cameraUrl = null;
 
@@ -210,7 +212,13 @@ function updateState() {
   const online = connected && state?.ready;
   ui.status.textContent = online ? '导航就绪' : connected ? '等待导航' : '连接已断开';
   ui['status-light'].className = online ? 'online' : connected ? '' : 'offline';
-  ui['cloud-status'].textContent = state?.cloud_live && connected ? '实时' : '等待点云';
+  const slamLabels = {
+    'fast-lio': 'FAST-LIO', 'fast-livo2-lio': 'FAST-LIVO2 LIO', 'fast-livo2-livo': 'FAST-LIVO2 LIVO',
+  };
+  const cloudStatus = state?.rgb_live && rgbSeq ? '相机 RGB' :
+    state?.cloud_live ? '高度着色' : '等待点云';
+  ui['cloud-status'].textContent = connected ?
+    [slamLabels[state?.slam], cloudStatus].filter(Boolean).join(' · ') : '等待点云';
   ui['frame-label'].textContent = state?.frame?.toUpperCase() ?? 'ODOM';
   ui['point-count'].textContent = state?.points ? state.points.toLocaleString() : '—';
   const mission = {
@@ -236,35 +244,48 @@ function updateState() {
   updateGoal();
 }
 
-function displayCloud(buffer) {
-  const points = new Float32Array(buffer);
+function displayCloud(buffer, rgb = false) {
+  const count = buffer.byteLength / (rgb ? 15 : 12);
+  const points = new Float32Array(buffer, 0, count * 3);
+  const rgbBytes = rgb ? new Uint8Array(buffer, count * 12) : null;
   const colors = new Float32Array(points.length);
   for (let i = 0; i < points.length; i += 3) {
     const y = points[i + 1];
     const z = points[i + 2];
     points[i + 1] = z;
     points[i + 2] = -y;
-    const height = Math.max(0, Math.min(1, (z - grid.position.y) / 3));
-    colors[i] = 0.32 + height * 0.57;
-    colors[i + 1] = 0.66 + height * 0.23;
-    colors[i + 2] = 0.96 - height * 0.15;
+    if (rgbBytes) {
+      colors[i] = rgbBytes[i] / 255;
+      colors[i + 1] = rgbBytes[i + 1] / 255;
+      colors[i + 2] = rgbBytes[i + 2] / 255;
+    } else {
+      const height = Math.max(0, Math.min(1, (z - grid.position.y) / 3));
+      colors[i] = 0.32 + height * 0.57;
+      colors[i + 1] = 0.66 + height * 0.23;
+      colors[i + 2] = 0.96 - height * 0.15;
+    }
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   const layer = new THREE.Points(geometry, new THREE.PointsMaterial({
-    size: 0.055, vertexColors: true, transparent: true, opacity: 0.79, depthWrite: false,
+    size: rgb ? 0.070 : 0.055, vertexColors: true, transparent: true, depthWrite: false,
   }));
+  layer.renderOrder = rgb ? 1 : 0;
   scene.add(layer);
-  frames.push(layer);
-  const limit = Math.max(2, Math.min(7, Math.floor(100000 / (points.length / 3))));
-  while (frames.length > limit) {
-    const oldest = frames.shift();
+  const layers = rgb ? rgbFrames : frames;
+  layers.push(layer);
+  const limit = Math.max(2, Math.min(7, Math.floor(100000 / count)));
+  trimCloudLayers(layers, limit);
+}
+
+function trimCloudLayers(layers, limit) {
+  while (layers.length > limit) {
+    const oldest = layers.shift();
     scene.remove(oldest);
     oldest.geometry.dispose();
     oldest.material.dispose();
   }
-  frames.forEach((frame, i) => { frame.material.opacity = 0.24 + 0.55 * (i + 1) / frames.length; });
 }
 
 async function refresh() {
@@ -281,6 +302,21 @@ async function refresh() {
         cloudSeq = Number(cloud.headers.get('X-Cloud-Seq'));
       }
     }
+    if (state.rgb_live && state.rgb_seq !== rgbSeq) {
+      const cloud = await fetch(`/api/cloud/rgb?after=${rgbSeq}`, { signal: AbortSignal.timeout(2500) });
+      if (cloud.status === 200) {
+        displayCloud(await cloud.arrayBuffer(), true);
+        rgbSeq = Number(cloud.headers.get('X-Cloud-Seq'));
+      }
+    }
+    if (!state.rgb_live) trimCloudLayers(rgbFrames, 0);
+    const geometryOpacity = rgbFrames.length ? 0.30 : 1;
+    frames.forEach((frame, i) => {
+      frame.material.opacity = geometryOpacity * (0.24 + 0.55 * (i + 1) / frames.length);
+    });
+    rgbFrames.forEach((frame, i) => {
+      frame.material.opacity = 0.35 + 0.65 * (i + 1) / rgbFrames.length;
+    });
   } catch {
     connected = false;
   } finally {

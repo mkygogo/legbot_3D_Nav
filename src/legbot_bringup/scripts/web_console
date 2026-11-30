@@ -28,22 +28,37 @@ def xyz(point):
     return [point.x, point.y, point.z]
 
 
-def pack_cloud(msg, limit):
+def pack_cloud(msg, limit, rgb=False):
     fields = {field.name: field for field in msg.fields}
     scalar = {PointField.FLOAT32: 'f4', PointField.FLOAT64: 'f8'}
     step = max(1, math.ceil(msg.width * msg.height / limit))
     indices = np.arange(0, msg.width * msg.height, step)
     columns = []
-    for axis in 'xyz':
-        field = fields[axis]
-        dtype = np.dtype(('>' if msg.is_bigendian else '<') + scalar[field.datatype])
+    order = '>' if msg.is_bigendian else '<'
+
+    def sample(field, kind):
+        dtype = np.dtype(order + kind)
         if field.count != 1 or field.offset + dtype.itemsize > msg.point_step:
-            raise ValueError(f'invalid {axis} field')
+            raise ValueError(f'invalid {field.name} field')
         image = np.ndarray((msg.height, msg.width), dtype=dtype, buffer=msg.data,
                            offset=field.offset, strides=(msg.row_step, msg.point_step))
-        columns.append(image[indices // msg.width, indices % msg.width])
+        return image[indices // msg.width, indices % msg.width]
+
+    for axis in 'xyz':
+        field = fields[axis]
+        columns.append(sample(field, scalar[field.datatype]))
     points = np.stack(columns, axis=1).astype('<f4')
-    return points[np.isfinite(points).all(axis=1)].tobytes()
+    valid = np.isfinite(points).all(axis=1)
+    payload = points[valid].tobytes()
+    if rgb:
+        # PCL stores RGB as packed bits in a FLOAT32 field (0x00RRGGBB).
+        field = fields['rgb']
+        if field.datatype not in (PointField.FLOAT32, PointField.UINT32):
+            raise ValueError('invalid rgb datatype')
+        packed = sample(field, 'u4')[valid]
+        colors = np.stack((packed >> 16, packed >> 8, packed), axis=1)
+        payload += colors.astype(np.uint8).tobytes()
+    return payload
 
 
 def fit_ground(cloud, position):
@@ -92,6 +107,7 @@ class Console(Node):
         super().__init__('web_console')
         self.bind = self.declare_parameter('bind', '127.0.0.1').value
         self.port = self.declare_parameter('port', 8765).value
+        self.slam = self.declare_parameter('slam', 'fast-lio').value
         self.frame = self.declare_parameter('frame_id', 'odom').value
         self.max_points = max(1, self.declare_parameter('max_points', 45000).value)
         self.period = 1.0 / max(0.1, self.declare_parameter('cloud_hz', 5.0).value)
@@ -100,6 +116,9 @@ class Console(Node):
         self.pose_time = self.cloud_time = self.path_time = 0.0
         self.cloud = b''
         self.sequence = 0
+        self.rgb_cloud = b''
+        self.rgb_sequence = 0
+        self.rgb_time = self.last_rgb_attempt = 0.0
         self.ground = None
         self.camera = b''
         self.camera_sequence = 0
@@ -117,6 +136,9 @@ class Console(Node):
         self.goals = self.create_publisher(PoseStamped, '/scan/waypoint_input', 1)
         self.create_subscription(PointCloud2, '/fast_lio/cloud_registered',
                                  self.on_cloud, qos_profile_sensor_data)
+        if self.slam == 'fast-livo2-livo':
+            self.create_subscription(PointCloud2, '/fast_livo2/cloud_rgb',
+                                     self.on_rgb_cloud, qos_profile_sensor_data)
         self.create_subscription(Image, '/go2/front_camera/image',
                                  self.on_camera, qos_profile_sensor_data)
         self.create_subscription(Odometry, '/fast_lio/odometry_base',
@@ -146,6 +168,23 @@ class Console(Node):
                 self.cloud_time = now
                 self.sequence += 1
                 self.ground = ground
+
+    def on_rgb_cloud(self, msg):
+        now = time.monotonic()
+        if (msg.header.frame_id != self.frame or not msg.width or not msg.height
+                or now - self.last_rgb_attempt < self.period):
+            return
+        self.last_rgb_attempt = now
+        try:
+            points = pack_cloud(msg, self.max_points, rgb=True)
+        except (KeyError, ValueError, TypeError) as exc:
+            self.get_logger().warning(f'Cannot decode RGB cloud: {exc}', throttle_duration_sec=5)
+            return
+        if points:
+            with self.lock:
+                self.rgb_cloud = points
+                self.rgb_time = now
+                self.rgb_sequence += 1
 
     def on_camera(self, msg):
         now = time.monotonic()
@@ -222,9 +261,11 @@ class Console(Node):
             if mission == 'planning' and now - self.goal_time > 8:
                 mission = 'no_plan'
             return {
-                'frame': self.frame, 'pose': self.pose, 'ready': self.is_ready(now),
+                'frame': self.frame, 'slam': self.slam, 'pose': self.pose, 'ready': self.is_ready(now),
                 'cloud_live': now - self.cloud_time < 3,
                 'cloud_seq': self.sequence, 'points': len(self.cloud) // 12,
+                'rgb_live': now - self.rgb_time < 3,
+                'rgb_seq': self.rgb_sequence, 'rgb_points': len(self.rgb_cloud) // 15,
                 'ground': self.ground,
                 'goal': self.goal, 'mission': mission,
                 'path': self.path if now - self.path_time < 4 and self.mission != 'arrived' else [],
@@ -281,10 +322,13 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == '/api/state':
             self.json(200, self.server.console.snapshot())
-        elif url.path == '/api/cloud':
+        elif url.path in ('/api/cloud', '/api/cloud/rgb'):
             console = self.server.console
             with console.lock:
-                cloud, sequence = console.cloud, console.sequence
+                if url.path == '/api/cloud/rgb':
+                    cloud, sequence = console.rgb_cloud, console.rgb_sequence
+                else:
+                    cloud, sequence = console.cloud, console.sequence
             if not cloud or url.query == f'after={sequence}':
                 self.reply(204)
             else:

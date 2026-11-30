@@ -1,0 +1,69 @@
+--- a/include/LIVMapper.h
++++ b/include/LIVMapper.h
+@@ -185,4 +185,5 @@
+   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_img;
+   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudFullRes;
++  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubGazeboCloudRGB;
+   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pubNormal;
+   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubSubVisualMap;
+--- a/src/LIVMapper.cpp
++++ b/src/LIVMapper.cpp
+@@ -327,4 +327,8 @@
+   pubLaserCloudFullRes =
+     node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 100);
++  if (p_pre->lidar_type == GAZEBO_XYZI && slam_mode_ == LIVO) {
++    pubGazeboCloudRGB = node->create_publisher<sensor_msgs::msg::PointCloud2>(
++      "/fast_livo2/cloud_rgb", rclcpp::SensorDataQoS());
++  }
+   pubNormal =
+     node->create_publisher<visualization_msgs::msg::MarkerArray>("visualization_marker", 100);
+@@ -1397,6 +1401,6 @@
+ {
+   if (pcl_w_wait_pub->empty()) return;
+-  if (p_pre->lidar_type == GAZEBO_XYZI) {
+-    if (LidarMeasures.lio_vio_flg == VIO) return;
++  const bool gazebo = p_pre->lidar_type == GAZEBO_XYZI;
++  if (gazebo && LidarMeasures.lio_vio_flg != VIO) {
+     sensor_msgs::msg::PointCloud2 cloud;
+     pcl::toROSMsg(*pcl_w_wait_pub, cloud);
+@@ -1413,5 +1417,11 @@
+ 
+   if (LidarMeasures.lio_vio_flg == VIO) {
+-    *pcl_wait_pub += *pcl_w_wait_pub;
++    if (gazebo) {
++      // Project the latest scan using this visual update. Keep the navigation cloud separate.
++      if (!vio_manager->new_frame_ || vio_manager->img_rgb.empty()) return;
++      *pcl_wait_pub = *pcl_w_wait_pub;
++    } else {
++      *pcl_wait_pub += *pcl_w_wait_pub;
++    }
+     if (pub_num >= pub_scan_num) {
+       pub_num = 1;
+@@ -1428,6 +1438,7 @@
+         V3D p_w(pcl_wait_pub->points[i].x, pcl_wait_pub->points[i].y, pcl_wait_pub->points[i].z);
+         V3D pf(vio_manager->new_frame_->w2f(p_w));
+-        if (pf[2] < 0) continue;
++        if (!pf.allFinite() || pf[2] <= 0) continue;
+         V2D pc(vio_manager->new_frame_->w2c(p_w));
++        if (!pc.allFinite()) continue;
+ 
+         if (vio_manager->new_frame_->cam_->isInFrame(pc.cast<int>(), 3))  // 100
+@@ -1445,4 +1456,18 @@
+       }
+     }
++  }
++
++  if (gazebo) {
++    pcl_wait_pub->clear();
++    if (!laserCloudWorldRGB->empty()) {
++      sensor_msgs::msg::PointCloud2 cloud;
++      pcl::toROSMsg(*laserCloudWorldRGB, cloud);
++      cloud.header.frame_id = "odom";
++      cloud.header.stamp = rclcpp::Time(
++        static_cast<int64_t>(std::llround(LidarMeasures.measures.back().vio_time * 1e9)),
++        node->get_clock()->get_clock_type());
++      pubGazeboCloudRGB->publish(cloud);
++    }
++    return;
+   }
+ 

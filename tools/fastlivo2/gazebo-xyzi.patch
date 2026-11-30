@@ -1,0 +1,138 @@
+diff --git a/include/common_lib.h b/include/common_lib.h
+index 7dd2ac5..c571c88 100755
+--- a/include/common_lib.h
++++ b/include/common_lib.h
+@@ -83,7 +83,8 @@ enum LID_TYPE
+   L515 = 4,
+   XT32 = 5,
+   PANDAR128 = 6,
+-  ROBOSENSE = 7
++  ROBOSENSE = 7,
++  GAZEBO_XYZI = 8
+ };
+ enum SLAM_MODE
+ {
+diff --git a/include/preprocess.h b/include/preprocess.h
+index 36b5e52..3eb5d1a 100755
+--- a/include/preprocess.h
++++ b/include/preprocess.h
+@@ -178,6 +178,7 @@ private:
+   void xt32_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
+   void Pandar128_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
+   void robosense_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
++  void gazebo_xyzi_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
+   void l515_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
+   void give_feature(PointCloudXYZI &pl, vector<orgtype> &types);
+   void pub_func(PointCloudXYZI &pl, const rclcpp::Time &ct);
+diff --git a/src/LIVMapper.cpp b/src/LIVMapper.cpp
+index 549d9c8..79967e2 100755
+--- a/src/LIVMapper.cpp
++++ b/src/LIVMapper.cpp
+@@ -310,17 +310,19 @@ void LIVMapper::initializeFiles()
+ void LIVMapper::initializeSubscribersAndPublishers(
+   rclcpp::Node::SharedPtr & node, image_transport::ImageTransport & it)
+ {
++  const auto input_qos = p_pre->lidar_type == GAZEBO_XYZI
++    ? rclcpp::QoS(rclcpp::SensorDataQoS().keep_last(100)) : rclcpp::QoS(200000);
+   if (p_pre->lidar_type == AVIA) {
+     sub_pcl = this->node->create_subscription<livox_ros_driver2::msg::CustomMsg>(
+-      lid_topic, 200000, std::bind(&LIVMapper::livox_pcl_cbk, this, std::placeholders::_1));
++      lid_topic, input_qos, std::bind(&LIVMapper::livox_pcl_cbk, this, std::placeholders::_1));
+   } else {
+     sub_pcl = this->node->create_subscription<sensor_msgs::msg::PointCloud2>(
+-      lid_topic, 200000, std::bind(&LIVMapper::standard_pcl_cbk, this, std::placeholders::_1));
++      lid_topic, input_qos, std::bind(&LIVMapper::standard_pcl_cbk, this, std::placeholders::_1));
+   }
+   sub_imu = this->node->create_subscription<sensor_msgs::msg::Imu>(
+-    imu_topic, 200000, std::bind(&LIVMapper::imu_cbk, this, std::placeholders::_1));
++    imu_topic, input_qos, std::bind(&LIVMapper::imu_cbk, this, std::placeholders::_1));
+   sub_img = this->node->create_subscription<sensor_msgs::msg::Image>(
+-    img_topic, 200000, std::bind(&LIVMapper::img_cbk, this, std::placeholders::_1));
++    img_topic, input_qos, std::bind(&LIVMapper::img_cbk, this, std::placeholders::_1));
+ 
+   pubLaserCloudFullRes =
+     node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 100);
+@@ -1394,6 +1396,17 @@ void LIVMapper::publish_frame_world(
+   VIOManagerPtr vio_manager)
+ {
+   if (pcl_w_wait_pub->empty()) return;
++  if (p_pre->lidar_type == GAZEBO_XYZI) {
++    if (LidarMeasures.lio_vio_flg == VIO) return;
++    sensor_msgs::msg::PointCloud2 cloud;
++    pcl::toROSMsg(*pcl_w_wait_pub, cloud);
++    cloud.header.frame_id = "odom";
++    cloud.header.stamp = rclcpp::Time(
++      static_cast<int64_t>(std::llround(LidarMeasures.last_lio_update_time * 1e9)),
++      node->get_clock()->get_clock_type());
++    pubLaserCloudFullRes->publish(cloud);
++    return;
++  }
+   PointCloudXYZRGB::Ptr laserCloudWorldRGB(new PointCloudXYZRGB());
+   static int pub_num = 1;
+   pub_num++;
+@@ -1595,6 +1608,20 @@ void LIVMapper::publish_odometry(
+   odomAftMapped.child_frame_id = "aft_mapped";
+   odomAftMapped.header.stamp = this->node->now();  //.ros::Time()fromSec(last_timestamp_lidar);
+   set_posestamp(odomAftMapped.pose.pose);
++  if (p_pre->lidar_type == GAZEBO_XYZI) {
++    odomAftMapped.header.frame_id = "odom";
++    odomAftMapped.child_frame_id = "livox_imu_link";
++    odomAftMapped.header.stamp = rclcpp::Time(
++      static_cast<int64_t>(std::llround(LidarMeasures.last_lio_update_time * 1e9)),
++      node->get_clock()->get_clock_type());
++    const V3D body_velocity = _state.rot_end.transpose() * _state.vel_end;
++    odomAftMapped.twist.twist.linear.x = body_velocity.x();
++    odomAftMapped.twist.twist.linear.y = body_velocity.y();
++    odomAftMapped.twist.twist.linear.z = body_velocity.z();
++    // Legbot's odometry adapter publishes odom -> base using the robot URDF.
++    pubOdomAftMapped->publish(odomAftMapped);
++    return;
++  }
+ 
+   static std::shared_ptr<tf2_ros::TransformBroadcaster> br;
+   br = std::make_shared<tf2_ros::TransformBroadcaster>(this->node);
+diff --git a/src/preprocess.cpp b/src/preprocess.cpp
+index 02d9af7..35e2ae3 100755
+--- a/src/preprocess.cpp
++++ b/src/preprocess.cpp
+@@ -80,6 +80,10 @@ void Preprocess::process(
+       velodyne_handler(msg);
+       break;
+ 
++    case GAZEBO_XYZI:
++      gazebo_xyzi_handler(msg);
++      break;
++
+     case L515:
+       l515_handler(msg);
+       break;
+@@ -205,6 +209,29 @@ void Preprocess::avia_handler(const livox_ros_driver2::msg::CustomMsg::SharedPtr
+   printf("[ Preprocess ] Output point number: %zu \n", pl_surf.points.size());
+ }
+ 
++// Gazebo's GPU LiDAR produces a snapshot at the header timestamp, not a
++// sequential scan. Each point therefore has zero intra-scan offset.
++void Preprocess::gazebo_xyzi_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg)
++{
++  pl_surf.clear();
++  pcl::PointCloud<pcl::PointXYZI> cloud;
++  pcl::fromROSMsg(*msg, cloud);
++  pl_surf.reserve(cloud.size());
++  const auto step = static_cast<std::size_t>(std::max(1, point_filter_num));
++  for (std::size_t i = 0; i < cloud.size(); i += step) {
++    const auto & input = cloud[i];
++    const float range_squared = input.x * input.x + input.y * input.y + input.z * input.z;
++    if (!std::isfinite(range_squared) || range_squared < blind_sqr) continue;
++    PointType point{};
++    point.x = input.x;
++    point.y = input.y;
++    point.z = input.z;
++    point.intensity = input.intensity;
++    point.curvature = 0.0;
++    pl_surf.push_back(point);
++  }
++}
++
+ void Preprocess::l515_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg)
+ {
+   pl_surf.clear();

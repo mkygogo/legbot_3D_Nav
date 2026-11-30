@@ -1,0 +1,15 @@
+/**:
+  ros__parameters:
+    # Matches the 640x360 front camera and 2.094-rad horizontal FOV in gazebo.xacro.
+    cam_model: Pinhole
+    cam_width: 640
+    cam_height: 360
+    scale: 1.0
+    cam_fx: 184.84
+    cam_fy: 184.84
+    cam_cx: 320.0
+    cam_cy: 180.0
+    cam_d0: 0.0
+    cam_d1: 0.0
+    cam_d2: 0.0
+    cam_d3: 0.0

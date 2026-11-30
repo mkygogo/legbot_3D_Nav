@@ -1,0 +1,52 @@
+/**:
+  ros__parameters:
+    common:
+      img_topic: /go2/front_camera/image
+      lid_topic: /livox/points_raw
+      imu_topic: /livox/imu
+      img_en: true
+      lidar_en: true
+      ros_driver_bug_fix: false
+    extrin_calib:
+      # LiDAR -> IMU, from the simulated livox_imu_joint.
+      extrinsic_T: [-0.011, -0.02329, 0.04412]
+      extrinsic_R: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+      # LiDAR -> optical frame (+Z forward, +X right, +Y down).
+      Rcl: [0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 1.0, 0.0, 0.0]
+      Pcl: [0.0, -0.10703, -0.17715]
+    time_offset:
+      lidar_time_offset: 0.0
+      imu_time_offset: 0.0
+      img_time_offset: 0.0
+      exposure_time_init: 0.0
+    preprocess:
+      lidar_type: 8  # Snapshot XYZI scans from Gazebo GPU LiDAR.
+      point_filter_num: 2
+      filter_size_surf: 0.12
+      blind: 0.50
+    imu:
+      imu_en: true
+      imu_int_frame: 30
+      acc_cov: 0.1
+      gyr_cov: 0.1
+      b_acc_cov: 0.0001
+      b_gyr_cov: 0.0001
+    uav:
+      imu_rate_odom: false
+      gravity_align_en: false
+    vio:
+      exposure_estimate_en: false
+    local_map:
+      map_sliding_en: true
+      half_map_size: 50
+      sliding_thresh: 8.0
+    publish:
+      dense_map_en: false
+      pub_effect_point_en: false
+      pub_plane_en: false
+    evo:
+      pose_output_en: false
+    pcd_save:
+      pcd_save_en: false
+    image_save:
+      img_save_en: false

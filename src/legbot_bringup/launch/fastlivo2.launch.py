@@ -1,0 +1,37 @@
+"""Launch the optional FAST-LIVO2 Jazzy overlay for Gazebo."""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, Shutdown
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def generate_launch_description():
+    config = os.path.join(get_package_share_directory('legbot_bringup'), 'config')
+    vision = LaunchConfiguration('vision')
+    use_sim_time = ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)
+    return LaunchDescription([
+        DeclareLaunchArgument('vision', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('publish_navigation', default_value='true', choices=['true', 'false']),
+        Node(package='fast_livo2', executable='fastlivo_mapping', name='fastlivo_mapping',
+             output='screen', on_exit=Shutdown(reason='FAST-LIVO2 stopped'), parameters=[
+                 os.path.join(config, 'fastlivo2_sim.yaml'),
+                 os.path.join(config, 'fastlivo2_sim_camera.yaml'),
+                 {'common.img_en': ParameterValue(vision, value_type=bool), 'use_sim_time': use_sim_time},
+             ], remappings=[
+                 ('/aft_mapped_to_init', '/fast_livo/odometry_sensor'),
+                 ('/cloud_registered', '/fast_lio/cloud_registered'),
+             ]),
+        Node(package='legbot_bringup', executable='fastlio_odom_adapter', output='screen',
+             condition=IfCondition(LaunchConfiguration('publish_navigation')),
+             parameters=[{'use_sim_time': use_sim_time}], remappings=[
+                 ('input', '/fast_livo/odometry_sensor'),
+                 ('output', '/fast_lio/odometry_base'),
+                 ('lidar_output', '/fast_lio/odometry_lidar'),
+             ]),
+    ])
