@@ -1,4 +1,4 @@
-"""Run the PartyMimic RP1 joint-reference policy against Gazebo Harmonic physics."""
+"""Run RP1 against Gazebo Harmonic physics for motion tracking or navigation."""
 
 import argparse
 import csv
@@ -48,7 +48,7 @@ def add_collision(link, shape):
     ET.SubElement(ode, 'mu2').text = '0.9'
 
 
-def prepare_world(assets, output, initial_root, policy):
+def prepare_world(assets, output, initial_root, policy, localization=False, camera=False):
     robot = assets / 'robot'
     urdf = ET.parse(robot / 'rp1.urdf')
     for element in urdf.findall('.//mesh'):
@@ -79,7 +79,11 @@ def prepare_world(assets, output, initial_root, policy):
         for shape in body.findall("geom[@class='collision']"):
             add_collision(links[body.attrib['name']], shape)
     world = ET.parse(Path(__file__).with_name('flat.sdf'))
-    world.find('world').append(model)
+    scene = world.find('world')
+    if localization:
+        from navigation import add_navigation_sensors
+        add_navigation_sensors(scene, links['base_link'], camera)
+    scene.append(model)
     world_path = output / 'rp1-flat.sdf'
     ET.indent(world)
     world.write(world_path)
@@ -122,6 +126,8 @@ class WalkingPolicy:
         if not np.allclose(np.linalg.norm(self.root_ref[:, 3:], axis=1), 1, atol=0.001):
             raise ValueError('Reference root quaternions must be normalized wxyz')
         self.root_ref[:, :2] -= self.root_ref[0, :2].copy()
+        self.initial_position = self.joint_ref[0]
+        self.initial_root = self.root_ref[0]
         self.proprio = deque(maxlen=self.history)
         self.quat = deque(maxlen=self.history)
         self.action = np.zeros(len(self.names), dtype=np.float32)
@@ -152,12 +158,13 @@ class WalkingPolicy:
 
 
 class Simulation:
-    def __init__(self, path, policy, trace):
+    def __init__(self, path, policy, trace=None, navigation=None):
         self.policy = policy
         self.trace = trace
+        self.navigation = navigation
         self.step = 0
         self.positions = []
-        self.target = policy.joint_ref[0]
+        self.target = policy.initial_position
         self.fixture = TestFixture(str(path))
         self.fixture.on_pre_update(self.update)
         self.fixture.finalize()
@@ -183,20 +190,26 @@ class Simulation:
         position = np.array([joint.position(ecm)[0] for joint in self.joints])
         if (self.step - 1) % CONTROL_STEPS == 0:
             velocity = np.array([joint.velocity(ecm)[0] for joint in self.joints])
-            frame = min((self.step - 1) // CONTROL_STEPS, len(self.policy.root_ref) - 1)
+            frame = (self.step - 1) // CONTROL_STEPS
             pose = self.base.world_pose(ecm)
             point, rotation = pose.pos(), pose.rot()
             angular = rotation.rotate_vector_reverse(self.base.world_angular_velocity(ecm))
             # R^T * (0, 0, -1) is gravity in the torso frame.
             gravity = rotation.rotate_vector_reverse(Vector3d(0, 0, -1))
             root = np.array([point.x(), point.y(), point.z()])
-            self.positions.append(root)
-            self.trace.writerow([frame, *root, *self.policy.root_ref[frame, :3]])
+            orientation = [rotation.w(), rotation.x(), rotation.y(), rotation.z()]
+            if self.navigation is not None:
+                if root[2] < 0.5 or gravity.z() > -0.5:
+                    raise RuntimeError('RP1 fell in the navigation simulation')
+                self.policy.command = self.navigation.update(info.sim_time, root, orientation)
+            else:
+                self.positions.append(root)
+                self.trace.writerow([frame, *root, *self.policy.root_ref[frame, :3]])
             self.target = self.policy.target(frame, position, velocity,
-                                             [rotation.w(), rotation.x(), rotation.y(), rotation.z()],
-                                             [angular.x(), angular.y(), angular.z()],
+                                             orientation, [angular.x(), angular.y(), angular.z()],
                                              [gravity.x(), gravity.y(), gravity.z()])
-        effort = self.policy.kp * (self.target - position)
+        target = self.policy.filter_target(self.target) if self.navigation is not None else self.target
+        effort = self.policy.kp * (target - position)
         effort = np.clip(effort, -self.policy.effort, self.policy.effort)
         for joint, value in zip(self.joints, effort):
             joint.set_force(ecm, [float(value)])
@@ -218,13 +231,42 @@ class Simulation:
         }
 
 
+def run_navigation(args):
+    import rclpy
+    from navigation import Navigation
+    from velocity_policy import VelocityPolicy
+
+    policy = VelocityPolicy(args.assets, PHYSICS_DT, CONTROL_DT)
+    world = prepare_world(args.assets, args.output, policy.initial_root, policy,
+                          localization=True, camera=args.camera)
+    rclpy.init()
+    node = Navigation()
+    viewer = None
+    try:
+        simulator = Simulation(world, policy, navigation=node)
+        if args.gui:
+            viewer = subprocess.Popen(['gz', 'sim', '-g'])
+        if not simulator.server.run(True, 0, False):
+            raise RuntimeError('Gazebo failed to run the RP1 navigation world')
+    finally:
+        if viewer is not None and viewer.poll() is None:
+            viewer.terminate()
+            viewer.wait()
+        node.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('assets', type=Path)
     parser.add_argument('motion', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--gui', action='store_true')
+    parser.add_argument('--localize', action='store_true')
+    parser.add_argument('--camera', action='store_true')
     args = parser.parse_args()
+    if args.localize:
+        run_navigation(args)
+        return
     policy = WalkingPolicy(args.assets, args.motion)
     world = prepare_world(args.assets, args.output, policy.root_ref[0], policy)
     viewer = subprocess.Popen(['gz', 'sim', '-g']) if args.gui else None
