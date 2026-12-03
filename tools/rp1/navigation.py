@@ -15,6 +15,16 @@ from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Bool
 
 SENSOR_POSITION = (0.27, 0.0, 0.53)
+# On the 24-DoF model the head shell is part of the link above the waist joints.
+MID360_MOUNT_BODY = 'waist_yaw_link'
+MID360_MOUNT_POSITION = (-0.02, 0.0, 0.47)
+# The scanner is inverted for downward coverage. Publish IMU vectors in the
+# axes of the upper body so FAST-LIO starts with a Z-up odometry frame.
+MID360_LIDAR_QUAT = (0, 1, 0, 0)  # w, x, y, z
+MID360_LIDAR_IN_IMU = (-0.011, 0.02329, -0.04412)
+MID360_IMU_POSITION = tuple(position - offset
+                            for position, offset in zip(MID360_MOUNT_POSITION, MID360_LIDAR_IN_IMU))
+MID360_LIDAR_ROTATION = (1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0)
 LIDAR_FRAME = 'rp1_lidar'
 IMU_FRAME = 'rp1_lidar_imu'
 CAMERA_POSITION = (0.35, 0.0, 0.55)

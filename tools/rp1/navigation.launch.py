@@ -14,11 +14,12 @@ import yaml
 
 from navigation import (
     CAMERA_FRAME, CAMERA_POSITION, CAMERA_TOPIC, COMMAND_TOPIC, IMU_FRAME, IMU_TOPIC,
-    LIDAR_FRAME, POINT_TOPIC, READY_TOPIC, SENSOR_POSITION,
+    LIDAR_FRAME, MID360_LIDAR_IN_IMU, MID360_LIDAR_QUAT,
+    MID360_LIDAR_ROTATION, POINT_TOPIC, READY_TOPIC, SENSOR_POSITION,
 )
 
 
-def localization(bringup, output, slam):
+def localization(bringup, output, slam, mid360=False):
     livo = slam != 'fast-lio'
     name = 'fastlivo2' if livo else 'fastlio'
     config = yaml.safe_load((bringup / f'config/{name}_sim.yaml').read_text())
@@ -39,12 +40,18 @@ def localization(bringup, output, slam):
         parameters['common']['body_frame'] = IMU_FRAME
         parameters['mapping'].update(extrinsic_T=[0.0, 0.0, 0.0], det_range=25.0)
         parameters['publish']['path_en'] = False
+        if mid360:
+            parameters['preprocess'].update(lidar_type=1, scan_line=4, timestamp_unit=3)
+            parameters['mapping'].update(extrinsic_T=list(MID360_LIDAR_IN_IMU),
+                                         extrinsic_R=list(MID360_LIDAR_ROTATION), det_range=70.0)
     path = output / f'{name}.yaml'
     path.write_text(yaml.safe_dump(config))
     arguments = {'use_sim_time': 'true', 'config': str(path),
                  'sensor_frame': IMU_FRAME, 'lidar_frame': LIDAR_FRAME}
     if livo:
         arguments['path_topic'] = '/fast_lio/path'
+    elif mid360:
+        arguments['moving_mount'] = 'true'
     return IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(bringup / f'launch/{name}.launch.py')),
         launch_arguments=arguments.items())
@@ -57,9 +64,25 @@ def setup(context):
     gui = LaunchConfiguration('gui').perform(context) == 'true'
     web = LaunchConfiguration('web').perform(context) == 'true'
     slam = LaunchConfiguration('slam').perform(context)
+    mujoco = LaunchConfiguration('backend').perform(context) == 'mujoco'
+    scene = LaunchConfiguration('mujoco_scene').perform(context)
+    mid360 = LaunchConfiguration('lidar').perform(context) == 'mid360'
+    flat_navigation = mujoco and scene in ('cylinders', 'room')
     scan = scan or web
     camera = slam == 'fast-livo2-livo'
+    if mujoco and camera:
+        raise ValueError('The MuJoCo navigation backend requires FAST-LIO')
+    if mid360 and not mujoco:
+        raise ValueError('The MID-360 sensor model requires the MuJoCo backend')
+    max_speed = LaunchConfiguration('mujoco_max_speed').perform(context) if mujoco else '0.35'
+    if not 0 < float(max_speed) <= 0.60:
+        raise ValueError('mujoco_max_speed must be greater than 0 and at most 0.60 m/s')
     simulator = ['/usr/bin/python3', '/demo/simulation.py', '/rp1', '/motion.npz', '/logs', '--localize']
+    if mujoco:
+        simulator = ['/usr/bin/python3', '/demo/mujoco_sim.py', '/mujoco/model/robot_24dof.xml',
+                     '/rp1', '--localize', '--scene', f'/demo/scenes/{scene}.xml']
+        if mid360:
+            simulator.extend(['--mid360-table', '/mujoco/mid360.npy'])
     if gui:
         simulator.append('--gui')
     bridge_arguments = [
@@ -70,17 +93,25 @@ def setup(context):
     if camera:
         simulator.append('--camera')
         bridge_arguments.append(CAMERA_TOPIC + '@sensor_msgs/msg/Image[gz.msgs.Image')
+    lidar_transform = []
+    if mid360:
+        x, y, z = map(str, MID360_LIDAR_IN_IMU)
+        qw, qx, qy, qz = map(str, MID360_LIDAR_QUAT)
+        lidar_transform = ['--x', x, '--y', y, '--z', z,
+                           '--qx', qx, '--qy', qy, '--qz', qz, '--qw', qw]
     actions = [
         ExecuteProcess(cmd=simulator, output='screen', on_exit=Shutdown(reason='RP1 simulation ended')),
-        Node(package='ros_gz_bridge', executable='parameter_bridge', arguments=bridge_arguments,
-             remappings=[('/world/rp1_flat/clock', '/clock')], output='screen'),
-        Node(package='tf2_ros', executable='static_transform_publisher', arguments=[
-            '--x', str(SENSOR_POSITION[0]), '--y', str(SENSOR_POSITION[1]), '--z', str(SENSOR_POSITION[2]),
-            '--frame-id', 'base', '--child-frame-id', IMU_FRAME]),
         Node(package='tf2_ros', executable='static_transform_publisher',
-             arguments=['--frame-id', IMU_FRAME, '--child-frame-id', LIDAR_FRAME]),
+             arguments=[*lidar_transform, '--frame-id', IMU_FRAME, '--child-frame-id', LIDAR_FRAME]),
     ]
-    mapping = localization(bringup, output, slam)
+    if not mid360:
+        x, y, z = map(str, SENSOR_POSITION)
+        actions.append(Node(package='tf2_ros', executable='static_transform_publisher', arguments=[
+            '--x', x, '--y', y, '--z', z, '--frame-id', 'base', '--child-frame-id', IMU_FRAME]))
+    if not mujoco:
+        actions.append(Node(package='ros_gz_bridge', executable='parameter_bridge', arguments=bridge_arguments,
+                            remappings=[('/world/rp1_flat/clock', '/clock')], output='screen'))
+    mapping = localization(bringup, output, slam, mid360)
     if camera:
         # Do not include the robot's initial contact and settling in IMU calibration.
         actions.extend([SetUseSimTime(True), ROSTimer(period=3.0, actions=[mapping])])
@@ -97,11 +128,18 @@ def setup(context):
             launch_arguments={
                 'use_sim_time': 'true', 'cmd_vel_topic': COMMAND_TOPIC,
                 'shutdown_on_planner_exit': 'true',
-                'max_vel': '0.35', 'max_vy': '0.22', 'max_vyaw': '0.50',
-                'min_walk_speed': '0.16', 'min_approach_speed': '0.16',
-                'finish_dist': '0.33', 'goal_slowdown_distance': '0.70',
-                'cmd_accel_limit': '0.40', 'cmd_yaw_accel_limit': '1.0',
-                'robot_radius': '0.30', 'robot_half_length': '0.12',
+                'max_vel': max_speed, 'max_vy': '0.22',
+                'max_vyaw': '0.28' if flat_navigation else ('0.0' if mujoco else '0.50'),
+                'kp_yaw': '0.65' if flat_navigation else '1.20',
+                'min_walk_speed': '0.16',
+                'min_approach_speed': '0.20' if mujoco else '0.16',
+                'finish_dist': '0.40' if mujoco else '0.33', 'goal_slowdown_distance': '0.70',
+                'cmd_accel_limit': '0.40', 'cmd_yaw_accel_limit': '0.35' if flat_navigation else '1.0',
+                'stop_to_turn': 'false' if mujoco else 'true',
+                'min_turn_speed_scale': '0.65' if flat_navigation else ('1.0' if mujoco else '0.30'),
+                # Give RP1's swinging arms room around furniture and columns.
+                'robot_radius': '0.48' if flat_navigation else '0.30', 'robot_half_length': '0.12',
+                'planning_horizon': '4.5' if flat_navigation else '3.0',
                 'inflation_z_up': '0.25', 'inflation_z_down': '0.65',
                 'lidar_horizontal_fov_deg': '360.0', 'lidar_clear_outside_fov': 'false',
                 'manual_goal_visual_standing_height': '0.75',
@@ -113,7 +151,7 @@ def setup(context):
                               'goal_topic': '/scan/goal', 'ready_topic': READY_TOPIC,
                               'camera_topic': CAMERA_TOPIC,
                               'camera_enabled': str(camera).lower()}.items()))
-    if gui:
+    if gui and not mujoco:
         rviz = output / 'rp1.rviz'
         config = yaml.safe_load(Path('/g1/fastlio.rviz').read_text())
         manager = config['Visualization Manager']
@@ -138,6 +176,11 @@ def generate_launch_description():
         DeclareLaunchArgument('scan', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('gui', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('web', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('backend', default_value='gazebo', choices=['gazebo', 'mujoco']),
+        DeclareLaunchArgument('mujoco_scene', default_value='terrain',
+                              choices=['terrain', 'cylinders', 'room']),
+        DeclareLaunchArgument('lidar', default_value='ideal', choices=['ideal', 'mid360']),
+        DeclareLaunchArgument('mujoco_max_speed', default_value='0.35'),
         DeclareLaunchArgument('slam', default_value='fast-lio',
                               choices=['fast-lio', 'fast-livo2-livo']),
         OpaqueFunction(function=setup),

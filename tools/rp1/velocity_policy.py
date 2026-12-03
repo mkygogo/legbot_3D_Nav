@@ -46,7 +46,8 @@ class VelocityPolicy:
 
     def target(self, _, position, velocity, __, angular_body, gravity_body):
         command = np.clip(self.command, self.command_limits[:, 0], self.command_limits[:, 1])
-        fields = (angular_body, gravity_body, command, (position - self.default)[self.active],
+        # Store an independent sample because simulation buffers are reused each tick.
+        fields = (angular_body.copy(), gravity_body.copy(), command, (position - self.default)[self.active],
                   velocity[self.active], self.action)
         if not self.history:
             self.history.extend([fields] * self.history.maxlen)

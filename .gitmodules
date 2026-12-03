@@ -1,0 +1,3 @@
+[submodule "third_party/livox-mid360-mjlab"]
+	path = third_party/livox-mid360-mjlab
+	url = https://github.com/mkygogo/livox-mid360-lidar-unitree-g1-mjlab.git

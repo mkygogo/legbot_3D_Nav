@@ -15,6 +15,7 @@ public:
     private_nh_.param<std::string>("sensor_frame", sensor_frame_, "livox_imu_link");
     private_nh_.param<std::string>("lidar_frame", lidar_frame_, "livox_link");
     private_nh_.param<bool>("publish_tf", publish_tf_, true);
+    private_nh_.param<bool>("moving_mount", moving_mount_, false);
     private_nh_.param<double>("max_abs_position", max_abs_position_, 10000.0);
     private_nh_.param<double>("max_linear_speed", max_linear_speed_, 20.0);
     private_nh_.param<double>("max_angular_speed", max_angular_speed_, 20.0);
@@ -57,9 +58,30 @@ private:
     try
     {
       legbot_tf::StampedTransform base_from_sensor;
-      listener_.lookupTransform(base_frame_, sensor_frame_, legbot::Time(0), base_from_sensor);
+      const legbot::Time stamp(input->header.stamp);
+      listener_.lookupTransform(base_frame_, sensor_frame_, moving_mount_ ? stamp : legbot::Time(0),
+                                base_from_sensor);
       legbot_tf::StampedTransform sensor_from_lidar;
       listener_.lookupTransform(sensor_frame_, lidar_frame_, legbot::Time(0), sensor_from_lidar);
+
+      // Relative sensor velocity expressed in the base frame. A head-mounted
+      // sensor moves even when the feet and pelvis are stationary.
+      legbot_tf::Vector3 mount_linear(0.0, 0.0, 0.0);
+      legbot_tf::Vector3 mount_angular(0.0, 0.0, 0.0);
+      if (moving_mount_)
+      {
+        constexpr double interval = 0.02;
+        legbot_tf::StampedTransform previous;
+        listener_.lookupTransform(base_frame_, sensor_frame_, stamp - legbot::Duration(interval), previous);
+        mount_linear = (base_from_sensor.getOrigin() - previous.getOrigin()) / interval;
+        auto delta = (base_from_sensor.getRotation() * previous.getRotation().inverse()).normalized();
+        if (delta.w() < 0.0)
+          delta.setValue(-delta.x(), -delta.y(), -delta.z(), -delta.w());
+        const legbot_tf::Vector3 axis(delta.x(), delta.y(), delta.z());
+        const double norm = axis.length();
+        if (norm > 1e-9)
+          mount_angular = axis * (2.0 * std::atan2(norm, delta.w()) / (norm * interval));
+      }
 
       legbot_tf::Transform odom_from_sensor;
       legbot_tf::poseMsgToTF(input->pose.pose, odom_from_sensor);
@@ -82,8 +104,9 @@ private:
       const legbot_tf::Vector3 angular(input->twist.twist.angular.x,
                                 input->twist.twist.angular.y,
                                 input->twist.twist.angular.z);
-      const legbot_tf::Vector3 linear_base = rotation * linear - (rotation * angular).cross(base_from_sensor.getOrigin());
-      const legbot_tf::Vector3 angular_base = rotation * angular;
+      const legbot_tf::Vector3 angular_base = rotation * angular - mount_angular;
+      const legbot_tf::Vector3 linear_base =
+          rotation * linear - angular_base.cross(base_from_sensor.getOrigin()) - mount_linear;
       output.twist.twist.linear.x = linear_base.x();
       output.twist.twist.linear.y = linear_base.y();
       output.twist.twist.linear.z = linear_base.z();
@@ -116,6 +139,7 @@ private:
   std::string sensor_frame_;
   std::string lidar_frame_;
   bool publish_tf_;
+  bool moving_mount_;
   double max_abs_position_;
   double max_linear_speed_;
   double max_angular_speed_;

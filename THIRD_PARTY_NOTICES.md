@@ -15,6 +15,8 @@ licenses remain in force and are not replaced by the root license.
 | GO2 ROS/controller code | `src/go2_description`, `src/rl_quadruped_controller` | BSD-3-Clause upstream terms |
 | Unitree SDK2 interface | `src/hardware_unitree_sdk2`, `third_party/unitree_sdk2` | Upstream terms retained |
 | Livox ROS Driver2 | `src/livox_ros_driver2` | Mixed terms listed in its `LICENSE.txt` |
+| Livox MID-360 mjlab demo | `third_party/livox-mid360-mjlab`, `tools/rp1/scenes/room.xml` | MIT, see `tools/rp1/scenes/room.LICENSE` |
+| MuJoCo-LiDAR MID-360 scan table | downloaded to `.deps/rp1-mujoco/mid360.npy` | MIT, source revision and SHA-256 pinned in `tools/start_rp1_mujoco.sh` |
 | GO2 Velocity Flat PPO weights | `src/go2_description/config/mjlab_flat` | Hugging Face metadata: BSD-3-Clause |
 | GO2 MoE-CTS 77k weights | `src/go2_description/config/moe_cts_77k` | Hugging Face metadata: MIT |
 
@@ -48,3 +50,10 @@ The exact model repositories, revisions and file hashes for the two additional
 GO2 policies are recorded in `docs/GO2_POLICY_MODELS_LOCK.json`. Their model
 licenses cover the weights; their corresponding deployment source remains
 subject to each source repository's own license.
+
+## RP1 MuJoCo integration
+
+The optional [Livox MID-360 mjlab reference submodule](https://github.com/mkygogo/livox-mid360-lidar-unitree-g1-mjlab)
+preserves the source of the demo room and measurement model. The RP1 simulator
+uses its own CPU implementation and fetches the scan table from
+[MuJoCo-LiDAR](https://github.com/TATP-233/MuJoCo-LiDAR).

@@ -1,0 +1,26 @@
+<mujoco model="RP1 cylinder course">
+  <worldbody>
+    <light name="course_sun" directional="true" pos="5 -4 12" dir="-0.2 0.3 -1"/>
+    <camera name="cylinder_overview" pos="5.5 0 22" xyaxes="1 0 0 0 1 0" fovy="50"/>
+    <geom name="floor" type="box" pos="5.5 0 -0.18" size="8.5 6 0.18"
+          friction="0.9 0.005 0.0001" condim="4" rgba="0.36 0.41 0.45 1"/>
+    <geom name="boundary_north" type="box" pos="5.5 6 1.0" size="8.5 0.10 1.0" rgba="0.61 0.65 0.69 1"/>
+    <geom name="boundary_south" type="box" pos="5.5 -6 1.0" size="8.5 0.10 1.0" rgba="0.61 0.65 0.69 1"/>
+    <geom name="boundary_west" type="box" pos="-3 0 1.0" size="0.10 6 1.0" rgba="0.61 0.65 0.69 1"/>
+    <geom name="boundary_east" type="box" pos="14 0 1.0" size="0.10 6 1.0" rgba="0.61 0.65 0.69 1"/>
+    <!-- Sizes and colors from the Gazebo Building world's flat cylinder field.
+         The center column blocks a straight run from spawn to the far side. -->
+    <geom name="cylinder_center" type="cylinder" pos="3.0 0.25 0.75" size="0.55 0.75" rgba="0.88 0.34 0.14 1"/>
+    <geom name="cylinder_n1" type="cylinder" pos="2.4 3.1 1.00" size="0.34 1.00" rgba="0.95 0.68 0.10 1"/>
+    <geom name="cylinder_n2" type="cylinder" pos="5.0 3.8 0.85" size="0.50 0.85" rgba="0.12 0.62 0.82 1"/>
+    <geom name="cylinder_n3" type="cylinder" pos="6.7 2.1 0.90" size="0.42 0.90" rgba="0.92 0.70 0.08 1"/>
+    <geom name="cylinder_n4" type="cylinder" pos="9.1 3.6 1.20" size="0.34 1.20" rgba="0.18 0.66 0.38 1"/>
+    <geom name="cylinder_n5" type="cylinder" pos="11.2 1.9 0.60" size="0.40 0.60" rgba="0.66 0.30 0.78 1"/>
+    <geom name="cylinder_s1" type="cylinder" pos="2.1 -3.4 1.10" size="0.30 1.10" rgba="0.10 0.58 0.78 1"/>
+    <geom name="cylinder_s2" type="cylinder" pos="4.9 -3.7 0.65" size="0.58 0.65" rgba="0.62 0.28 0.76 1"/>
+    <geom name="cylinder_s3" type="cylinder" pos="6.0 -1.6 0.95" size="0.40 0.95" rgba="0.10 0.55 0.82 1"/>
+    <geom name="cylinder_s4" type="cylinder" pos="8.7 -1.15 0.80" size="0.50 0.80" rgba="0.22 0.70 0.34 1"/>
+    <geom name="cylinder_s5" type="cylinder" pos="9.3 -3.5 0.70" size="0.55 0.70" rgba="0.62 0.28 0.78 1"/>
+    <geom name="cylinder_s6" type="cylinder" pos="11.7 -2.0 1.05" size="0.48 1.05" rgba="0.84 0.24 0.16 1"/>
+  </worldbody>
+</mujoco>

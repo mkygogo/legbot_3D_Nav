@@ -10,6 +10,7 @@ def setup(context):
     use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
     config = LaunchConfiguration('config').perform(context)
     sensor_frame = LaunchConfiguration('sensor_frame').perform(context)
+    moving_mount = LaunchConfiguration('moving_mount').perform(context) == 'true'
     return [
         Node(package='fast_lio', executable='fastlio_mapping', parameters=[config, {'use_sim_time': use_sim_time}],
              remappings=[('/Odometry','/fast_lio/odometry_sensor'),
@@ -20,7 +21,7 @@ def setup(context):
         Node(package='legbot_bringup', executable='fastlio_odom_adapter',
              parameters=[{'use_sim_time': use_sim_time, 'sensor_frame': sensor_frame,
                           'lidar_frame': LaunchConfiguration('lidar_frame').perform(context),
-                          'base_frame': 'base'}],
+                          'base_frame': 'base', 'moving_mount': moving_mount}],
              remappings=[('input','/fast_lio/odometry_sensor'),
                          ('output','/fast_lio/odometry_base'),
                          ('lidar_output','/fast_lio/odometry_lidar')]),
@@ -33,5 +34,6 @@ def generate_launch_description():
         DeclareLaunchArgument('config', default_value=os.path.join(share('legbot_bringup'),'config/fastlio_real.yaml')),
         DeclareLaunchArgument('sensor_frame', default_value='livox_imu_link'),
         DeclareLaunchArgument('lidar_frame', default_value='livox_link'),
+        DeclareLaunchArgument('moving_mount', default_value='false', choices=['true', 'false']),
         OpaqueFunction(function=setup),
     ])
