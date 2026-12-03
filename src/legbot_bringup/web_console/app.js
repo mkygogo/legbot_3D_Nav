@@ -68,6 +68,7 @@ ray.params.Points.threshold = 0.10;
 const directions = new THREE.Vector3();
 const pointer = new THREE.Vector2();
 const cameraKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
+const driveButtons = [...ui['drive-controls'].querySelectorAll('button')];
 const pressed = new Set();
 const keyboardRight = new THREE.Vector3();
 const keyboardMove = new THREE.Vector3();
@@ -85,6 +86,16 @@ let cloudSeq = 0;
 let rgbSeq = 0;
 let cameraSequence = 0;
 let cameraUrl = null;
+let cameraLive = false;
+let headDrag = null;
+let headTarget = null;
+let headSending = false;
+let headTimer = 0;
+let headError = false;
+let driveInput = null;
+let driveSending = false;
+let driveStop = false;
+let driveTimer = 0;
 
 function world(out, xyz) {
   return out.set(xyz[0], xyz[2], -xyz[1]);
@@ -249,6 +260,7 @@ function updateState() {
   const cameraDisabled = state?.camera_enabled === false;
   ui['camera-panel'].hidden = cameraDisabled;
   ui.map.classList.toggle('camera-disabled', cameraDisabled);
+  updateHeadControl();
   ui['frame-label'].textContent = state?.frame?.toUpperCase() ?? 'ODOM';
   ui['point-count'].textContent = state?.points ? state.points.toLocaleString() : '—';
   const mission = {
@@ -385,6 +397,8 @@ async function refresh() {
     }
     state = nextState;
     connected = true;
+    updateHeadControl();
+    updateDriveControls();
     updateGround();
     if (state.cloud_seq && state.cloud_seq !== cloudSeq) {
       const cloud = await fetch(`/api/cloud?after=${cloudSeq}`, { signal: AbortSignal.timeout(2500) });
@@ -476,12 +490,168 @@ async function refreshOccupancy() {
   }
 }
 
-function showCameraStatus(live) {
-  ui['camera-status'].textContent = live ? '实时' : '等待画面';
-  ui['camera-status'].classList.toggle('live', live);
-  ui['camera-image'].hidden = !live;
-  ui['camera-placeholder'].hidden = live;
+function updateDriveControls() {
+  const available = state.manual_available;
+  ui['drive-controls'].hidden = !state.manual_enabled;
+  ui['drive-controls'].title = available ? '' : '请等机器人就绪或当前导航结束';
+  for (const button of driveButtons) button.disabled = !available;
+  if (!available) stopDrive();
 }
+
+function startDrive(button, input) {
+  if (driveInput || !state?.manual_available) return;
+  driveInput = { button, ...input };
+  button.classList.add('is-driving');
+  sendDrive();
+}
+
+function stopDrive() {
+  if (!driveInput) return;
+  driveInput.button.classList.remove('is-driving');
+  driveInput = null;
+  clearTimeout(driveTimer);
+  driveStop = true;
+  sendDrive();
+}
+
+async function sendDrive() {
+  if (driveSending || (!driveStop && !driveInput)) return;
+  const input = driveStop ? null : driveInput;
+  driveStop = false;
+  driveSending = true;
+  try {
+    const response = await fetch('/api/drive', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ direction: input?.button.dataset.drive ?? 'stop' }),
+      keepalive: !input, signal: AbortSignal.timeout(350),
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+  } catch (error) {
+    if (input && driveInput === input) {
+      stopDrive();
+      feedback(error.name === 'Error' ? error.message : '移动指令发送失败，请重新按住按钮。', true);
+    }
+  } finally {
+    driveSending = false;
+    if (driveStop || (driveInput && driveInput !== input)) sendDrive();
+    else if (driveInput) driveTimer = setTimeout(sendDrive, 100);
+  }
+}
+
+for (const button of driveButtons) {
+  button.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || driveInput) return;
+    event.preventDefault();
+    button.setPointerCapture(event.pointerId);
+    startDrive(button, { pointerId: event.pointerId });
+  });
+  button.addEventListener('keydown', event => {
+    if (!['Space', 'Enter'].includes(event.code)) return;
+    event.preventDefault();
+    if (!event.repeat) startDrive(button, { key: event.code });
+  });
+}
+
+for (const type of ['pointerup', 'pointercancel', 'pointermove']) {
+  window.addEventListener(type, event => {
+    if (driveInput?.pointerId === event.pointerId &&
+        (type !== 'pointermove' || !(event.buttons & 1))) stopDrive();
+  });
+}
+window.addEventListener('keyup', event => {
+  if (driveInput?.key === event.code) stopDrive();
+});
+window.addEventListener('blur', stopDrive);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopDrive();
+});
+
+function updateHeadControl() {
+  const available = cameraUrl && state?.head_available;
+  ui['camera-preview'].classList.toggle('head-control', Boolean(available));
+  ui['camera-preview'].classList.toggle('head-dragging', Boolean(available && headDrag));
+  if (!available) {
+    headDrag = null;
+    headTarget = null;
+    headError = false;
+  }
+  ui['camera-status'].textContent = !cameraUrl ? '等待画面' :
+    headError ? '转头指令发送失败' :
+    headDrag ? '转头中' :
+    !cameraLive ? '画面重连中' :
+    state?.head_enabled ? (available ? '左键拖动转头' : '停稳后可转头') : '实时';
+}
+
+function showCameraStatus(live) {
+  cameraLive = live;
+  ui['camera-status'].classList.toggle('live', live);
+  ui['camera-image'].hidden = !cameraUrl;
+  ui['camera-placeholder'].hidden = Boolean(cameraUrl);
+  updateHeadControl();
+}
+
+function scheduleHeadTarget() {
+  if (!headSending && !headTimer) headTimer = setTimeout(sendHeadTarget, 65);
+}
+
+async function sendHeadTarget() {
+  headTimer = 0;
+  if (!headTarget || !state?.head_available) return;
+  const target = headTarget;
+  headTarget = null;
+  headSending = true;
+  try {
+    const response = await fetch('/api/head', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(target), signal: AbortSignal.timeout(1000),
+    });
+    if (response.status === 409) state.head_available = false;
+    headError = !response.ok && response.status !== 409;
+  } catch {
+    headError = true;
+  } finally {
+    headSending = false;
+    updateHeadControl();
+    if (headTarget) scheduleHeadTarget();
+  }
+}
+
+ui['camera-preview'].addEventListener('pointerdown', event => {
+  if (event.button !== 0 || headDrag || !cameraUrl || !state?.head_available || !state.head) return;
+  event.preventDefault();
+  ui['camera-preview'].setPointerCapture(event.pointerId);
+  headDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, ...state.head };
+  headError = false;
+  updateHeadControl();
+});
+window.addEventListener('pointermove', event => {
+  if (headDrag?.id !== event.pointerId || !state?.head_available) return;
+  if (!(event.buttons & 1)) {
+    endHeadDrag(event);
+    return;
+  }
+  const sensitivity = 0.007;
+  headTarget = {
+    yaw: headDrag.yaw - (event.clientX - headDrag.x) * sensitivity,
+    pitch: headDrag.pitch + (event.clientY - headDrag.y) * sensitivity,
+  };
+  scheduleHeadTarget();
+});
+function endHeadDrag(event) {
+  if (headDrag?.id !== event.pointerId) return;
+  headDrag = null;
+  if (event.type === 'pointercancel') headTarget = null;
+  updateHeadControl();
+}
+
+window.addEventListener('pointerup', endHeadDrag);
+window.addEventListener('pointercancel', endHeadDrag);
+window.addEventListener('blur', () => {
+  if (!headDrag) return;
+  headDrag = null;
+  headTarget = null;
+  updateHeadControl();
+});
 
 async function refreshCamera() {
   if (state?.camera_enabled === false) {

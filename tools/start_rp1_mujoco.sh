@@ -75,6 +75,9 @@ fi
 
 gpu_options=(-e NVIDIA_VISIBLE_DEVICES=void)
 graphics=(-e MUJOCO_GL=disable)
+if [[ "$web" == true && "$gui" != true ]]; then
+    graphics=(-e MUJOCO_GL=egl -e LIBGL_ALWAYS_SOFTWARE=1 -e LP_NUM_THREADS=1)
+fi
 if [[ "$gui" == true ]]; then
     display="${DISPLAY:-}"
     if [[ ! "$display" =~ ^(unix:|:)([0-9]+)(\.[0-9]+)?$ ]] ||
@@ -135,7 +138,7 @@ if [[ ! -s "$assets/rp1_mlp.yaml" || ! -d "$assets/python/onnxruntime" ]]; then
 fi
 "$workspace/tools/rp1/prepare_velocity.sh"
 
-mkdir -p "$cache/model" "$cache/python"
+mkdir -p "$cache/python"
 if [[ "$lidar" == mid360 ]]; then
     table="$cache/mid360.npy"
     table_checksum=9fa0165576f0060488254f04bd647a891004d4f4faa6e9b03b69d830c117c9a3
@@ -148,30 +151,27 @@ if [[ "$lidar" == mid360 ]]; then
         mv -- "$partial" "$table"
     fi
 fi
-model="$cache/model/robot_24dof.xml"
-revision=7b7d807e52cbec23f22f36444ed3129f082d76ca
-description_url="https://raw.githubusercontent.com/Roboparty/rp1_description/$revision"
-if [[ ! -s "$model" ]]; then
-    curl -fsSL --retry 3 -o "$model.part" "$description_url/mjcf/robot_24dof.xml"
-    mv "$model.part" "$model"
+description="${LEGBOT_RP1_DESCRIPTION:-}"
+if [[ -z "$description" ]]; then
+    revision=3af24ce81b96e986401ba0b42e4e3bd3769c80eb
+    description="$cache/jr_rp1_urdf/$revision"
+    if [[ ! -s "$description/mjcf/robot_24dof.xml" ]]; then
+        (
+            mkdir -p -- "$(dirname -- "$description")"
+            checkout="$(mktemp -d "${description}.XXXXXXXX")"
+            trap 'rm -rf -- "$checkout"' EXIT
+            git -C "$checkout" init --quiet
+            git -C "$checkout" fetch --quiet --depth 1 git@github.com:mkygogo/jr_rp1_urdf.git "$revision"
+            git -C "$checkout" checkout --quiet --detach FETCH_HEAD
+            mv -T -- "$checkout" "$description" || [[ -s "$description/mjcf/robot_24dof.xml" ]]
+        )
+    fi
 fi
-if [[ "$gui" == true ]]; then
-    mesh_files="$(python3 -c '
-import sys
-from xml.etree import ElementTree as ET
-
-for mesh in ET.parse(sys.argv[1]).findall("asset/mesh"):
-    print(mesh.attrib["file"])
-' "$model")"
-    while IFS= read -r mesh; do
-        destination="$cache/$mesh"
-        if [[ ! -s "$destination" ]]; then
-            mkdir -p "$(dirname -- "$destination")"
-            curl -fsSL --retry 3 -o "$destination.part" "$description_url/$mesh"
-            mv "$destination.part" "$destination"
-        fi
-    done <<<"$mesh_files"
+if [[ ! -s "$description/mjcf/robot_24dof.xml" ]]; then
+    echo "RP1 model missing from $description/mjcf/robot_24dof.xml" >&2
+    exit 1
 fi
+description="$(realpath -- "$description")"
 if [[ ! -f "$cache/python/.mujoco-3.11.0" ]]; then
     python3 -m pip install --disable-pip-version-check --only-binary=:all: --no-deps --upgrade \
         --python-version 3.12 --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
@@ -184,7 +184,8 @@ if [[ "$web" == true ]]; then echo "RP1 MuJoCo Web console at http://$bind:$port
 docker run --rm --init --name "$container" "${network[@]}" --cpus "$cpus" --cpu-shares 128 --pull never \
     --user "$(id -u):$(id -g)" -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
     -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 "${graphics[@]}" "${gpu_options[@]}" \
-    -v "$workspace/tools/rp1":/demo:ro -v "$(realpath "$assets")":/rp1:ro -v "$cache":/mujoco:ro "${mounts[@]}" \
+    -v "$workspace/tools/rp1":/demo:ro -v "$(realpath "$assets")":/rp1:ro -v "$cache":/mujoco:ro \
+    -v "$description":/rp1-description:ro "${mounts[@]}" \
     "${LEGBOT_IMAGE:-legbot-jazzy-local:gui}" bash -c '
         set -e
         source /opt/ros/jazzy/setup.bash
@@ -197,5 +198,5 @@ docker run --rm --init --name "$container" "${network[@]}" --cpus "$cpus" --cpu-
         sim_args=()
         if [[ "$4" == true ]]; then sim_args+=(--gui); fi
         if [[ -n "$5" ]]; then sim_args+=(--scene "/demo/scenes/$5.xml"); fi
-        exec python3 /demo/mujoco_sim.py /mujoco/model/robot_24dof.xml /rp1 "${sim_args[@]}"
+        exec python3 /demo/mujoco_sim.py /rp1-description/mjcf/robot_24dof.xml /rp1 "${sim_args[@]}"
     ' rp1 "$localize" "$scan" "$web" "$gui" "$scene" "$lidar" "$max_speed"

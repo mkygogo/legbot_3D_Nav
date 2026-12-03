@@ -12,8 +12,8 @@ from std_msgs.msg import Header
 from tf2_ros import TransformBroadcaster
 
 from navigation import (
-    IMU_FRAME, IMU_TOPIC, LIDAR_FRAME, MID360_IMU_POSITION, MID360_LIDAR_QUAT,
-    MID360_MOUNT_BODY, MID360_MOUNT_POSITION, POINT_TOPIC, SENSOR_POSITION,
+    HEAD_BODY, IMU_FRAME, IMU_TOPIC, LIDAR_FRAME, MID360_IMU_POSITION, MID360_LIDAR_QUAT,
+    MID360_MOUNT_POSITION, POINT_TOPIC, SENSOR_POSITION,
 )
 
 SITE = 'navigation_imu_lidar'
@@ -30,7 +30,7 @@ def sim_stamp(seconds):
 
 def add_sensors(root, world, mid360=False):
     base = world.find("body[@name='base_link']")
-    mount = base.find(f".//body[@name='{MID360_MOUNT_BODY}']") if mid360 else base
+    mount = base.find(f".//body[@name='{HEAD_BODY}']") if mid360 else base
     imu_position = MID360_IMU_POSITION if mid360 else SENSOR_POSITION
     ET.SubElement(mount, 'site', name=SITE, pos=' '.join(map(str, imu_position)),
                   size='0.01', group=str(SENSOR_SITE_GROUP))
@@ -38,10 +38,6 @@ def add_sensors(root, world, mid360=False):
         ET.SubElement(mount, 'site', name=MID360_SITE, pos=' '.join(map(str, MID360_MOUNT_POSITION)),
                       quat=' '.join(map(str, MID360_LIDAR_QUAT)),
                       size='0.01', group=str(SENSOR_SITE_GROUP))
-        x, y, z = MID360_MOUNT_POSITION
-        ET.SubElement(mount, 'geom', name='mid360_housing', type='box', size='0.0325 0.0325 0.030',
-                      pos=f'{x} {y} {z - 0.011}', rgba='0.19 0.21 0.23 1', group='2',
-                      contype='0', conaffinity='0', mass='0')
     sensors = root.find('sensor')
     ET.SubElement(sensors, 'accelerometer', name=ACCELEROMETER, site=SITE)
     ET.SubElement(sensors, 'gyro', name=GYROSCOPE, site=SITE)

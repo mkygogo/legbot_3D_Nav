@@ -45,13 +45,23 @@
         </div>
       </div>
       <section id="camera-panel" class="camera-panel" aria-label="机器人前置相机">
-        <header>
-          <h3>前置相机</h3>
-          <span id="camera-status">等待画面</span>
-        </header>
-        <div class="camera-preview">
-          <img id="camera-image" alt="机器人前置相机实时画面" hidden>
-          <span id="camera-placeholder">等待相机连接</span>
+        <div id="drive-controls" class="drive-controls" role="group" aria-label="按住控制机器人移动" hidden>
+          <button type="button" data-drive="turn-left" aria-label="左转" title="按住左转">↶</button>
+          <button type="button" data-drive="left" aria-label="左移" title="按住左移">←</button>
+          <button type="button" data-drive="forward" aria-label="前进" title="按住前进">↑</button>
+          <button type="button" data-drive="backward" aria-label="后退" title="按住后退">↓</button>
+          <button type="button" data-drive="right" aria-label="右移" title="按住右移">→</button>
+          <button type="button" data-drive="turn-right" aria-label="右转" title="按住右转">↷</button>
+        </div>
+        <div class="camera-feed">
+          <header>
+            <h3>前置相机</h3>
+            <span id="camera-status">等待画面</span>
+          </header>
+          <div id="camera-preview" class="camera-preview">
+            <img id="camera-image" alt="机器人前置相机实时画面" draggable="false" hidden>
+            <span id="camera-placeholder">等待相机连接</span>
+          </div>
         </div>
       </section>
     </section>

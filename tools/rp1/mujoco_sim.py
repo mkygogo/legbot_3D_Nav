@@ -15,33 +15,42 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import JointState, PointCloud2
+from sensor_msgs.msg import Image, JointState, PointCloud2
 from std_msgs.msg import Bool
 
 from mujoco_sensors import SENSOR_SITE_GROUP, MujocoSensors, add_sensors, sim_stamp
-from navigation import COMMAND_TOPIC, READY_TOPIC, TRUTH_TOPIC
+from navigation import (
+    CAMERA_FRAME, CAMERA_TOPIC, COMMAND_TOPIC, HEAD_AVAILABLE_TOPIC, HEAD_BODY,
+    HEAD_CAMERA_POSITION, HEAD_COMMAND_TOPIC, HEAD_JOINTS, MANUAL_COMMAND_TOPIC, READY_TOPIC, TRUTH_TOPIC,
+)
 
 from velocity_policy import VelocityPolicy
 
 PHYSICS_DT = 0.002
 CONTROL_DT = 0.02
 COMMAND_TIMEOUT = 0.5
+MANUAL_TIMEOUT = 0.4
+MANUAL_STEP = np.array([0.65, 0.60, 0.55]) * CONTROL_DT
+CAMERA_WIDTH = 480
+CAMERA_HEIGHT = 270
 
 
-def load_model(path, scene=None, localize=False, gui=False, mid360=False):
+def load_model(path, scene=None, localize=False, gui=False, mid360=False, camera=False):
     root = ET.parse(path).getroot()
     world = root.find('worldbody')
     assets = root.find('asset')
-    if gui:
-        # Resolve the upstream mesh paths before compiling the combined XML.
-        meshdir = path.parent / root.find('compiler').attrib['meshdir']
-        for mesh in assets.findall('mesh'):
-            mesh.set('file', str((meshdir / mesh.attrib['file']).resolve()))
-    else:
+    if not gui:
         for body in world.iter('body'):
             for geom in body.findall("geom[@class='visual']"):
                 body.remove(geom)
-        assets.clear()
+    used_meshes = {geom.get('mesh') for geom in world.iter('geom')}
+    meshdir = path.parent / root.find('compiler').attrib['meshdir']
+    for mesh in assets.findall('mesh'):
+        filename = Path(mesh.attrib['file'])
+        if mesh.get('name', filename.stem) in used_meshes:
+            mesh.set('file', str((meshdir / filename).resolve()))
+        else:
+            assets.remove(mesh)
     if scene is None:
         ET.SubElement(world, 'geom', name='floor', type='plane', size='0 0 0.1',
                       friction='0.9 0.005 0.0001', condim='4')
@@ -53,33 +62,53 @@ def load_model(path, scene=None, localize=False, gui=False, mid360=False):
         world.extend(terrain.findall('worldbody/*'))
     if localize:
         add_sensors(root, world, mid360)
+    if camera:
+        head = world.find(f".//body[@name='{HEAD_BODY}']")
+        ET.SubElement(head, 'camera', name=CAMERA_FRAME, fovy='55',
+                      pos=' '.join(map(str, HEAD_CAMERA_POSITION)), xyaxes='0 -1 0 0 0 1')
     root.find('option').set('timestep', str(PHYSICS_DT))
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding='unicode'))
 
 
 class Rp1Simulation(Node):
-    def __init__(self, model_path, assets, scene=None, localize=False, gui=False, mid360_table=None):
+    def __init__(self, model_path, assets, scene=None, localize=False, gui=False, mid360_table=None,
+                 camera=False):
         super().__init__('rp1_mujoco_simulation')
-        self.model = load_model(model_path, scene, localize, gui, mid360_table is not None)
+        self.model = load_model(model_path, scene, localize, gui, mid360_table is not None, camera)
         self.data = mujoco.MjData(self.model)
         self.policy = VelocityPolicy(assets, PHYSICS_DT, CONTROL_DT)
-        self.controlled_joints = [
+        controlled_joints = [
             self.policy.names[i].replace('_wrist_roll_joint', '_wrist_joint') for i in self.policy.active
         ]
-        if self.model.nu != len(self.controlled_joints) or self.model.nq != 7 + len(self.controlled_joints):
-            raise ValueError('Expected the official free-base RP1 model with 24 actuators')
-        joints = [self.model.joint(name) for name in self.controlled_joints]
-        self.position_ids = np.array([joint.qposadr[0] for joint in joints])
-        self.velocity_ids = np.array([joint.dofadr[0] for joint in joints])
-        self.motor_ids = np.array([self.model.actuator(name).id for name in self.controlled_joints])
+        self.joint_names = [*controlled_joints, *HEAD_JOINTS]
+        if self.model.nu != len(self.joint_names) or self.model.nq != 7 + len(self.joint_names):
+            raise ValueError('Expected a free-base RP1 with 24 walking actuators and two head actuators')
+        joints = [self.model.joint(name) for name in self.joint_names]
+        self.state_position_ids = np.array([joint.qposadr[0] for joint in joints])
+        self.state_velocity_ids = np.array([joint.dofadr[0] for joint in joints])
+        self.position_ids = self.state_position_ids[:len(controlled_joints)]
+        self.velocity_ids = self.state_velocity_ids[:len(controlled_joints)]
+        self.motor_ids = np.array([self.model.actuator(name).id for name in controlled_joints])
+        self.head_motors = {name: self.model.actuator(name).id for name in HEAD_JOINTS}
         self.data.qpos[self.position_ids] = self.policy.initial_position[self.policy.active]
         mujoco.mj_forward(self.model, self.data)
         self.base_id = self.model.body('base_link').id
         self.local_velocity = np.zeros(6)
         self.positions = self.policy.initial_position.copy()
         self.velocities = np.zeros_like(self.positions)
+        self.nav_command = np.zeros(3)
+        self.manual_command = np.zeros(3)
         self.last_command_time = -math.inf
+        self.last_manual_time = -math.inf
         self.create_subscription(Twist, COMMAND_TOPIC, self.receive_command, 1)
+        self.create_subscription(Twist, MANUAL_COMMAND_TOPIC, self.receive_manual_command, 1)
+        self.create_subscription(JointState, HEAD_COMMAND_TOPIC, self.receive_head_command, 1)
+        self.head_available = False
+        self.head_locked_until = 0.4
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.head_available_pub = self.create_publisher(Bool, HEAD_AVAILABLE_TOPIC, latched)
+        self.head_available_pub.publish(Bool(data=False))
+        self.camera_pub = self.create_publisher(Image, CAMERA_TOPIC, qos_profile_sensor_data) if camera else None
         self.sensors = MujocoSensors(self, self.model, self.data, mid360_table) if localize else None
         self.mid360 = self.sensors.mid360 if self.sensors is not None else None
         self.frame = 0
@@ -91,7 +120,6 @@ class Rp1Simulation(Node):
                                      qos_profile_sensor_data)
             self.create_subscription(PointCloud2, '/fast_lio/cloud_registered', self.receive_cloud,
                                      qos_profile_sensor_data)
-            latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.ready_pub = self.create_publisher(Bool, READY_TOPIC, latched)
         self.clock_pub = self.create_publisher(Clock, '/clock', qos_profile_sensor_data)
         self.truth_pub = self.create_publisher(Odometry, TRUTH_TOPIC, qos_profile_sensor_data)
@@ -102,10 +130,45 @@ class Rp1Simulation(Node):
             return
         command = (msg.linear.x, msg.linear.y, msg.angular.z)
         if all(map(math.isfinite, command)):
-            self.policy.command[:] = command
+            self.nav_command[:] = command
             self.last_command_time = time.monotonic()
         else:
-            self.policy.command.fill(0)
+            self.nav_command.fill(0)
+
+    def receive_manual_command(self, msg):
+        command = (msg.linear.x, msg.linear.y, msg.angular.z)
+        if not self.fallen and all(map(math.isfinite, command)):
+            self.manual_command[:] = command
+            self.last_manual_time = time.monotonic()
+
+    def receive_head_command(self, msg):
+        if not self.head_available or self.body_is_moving() or not msg.name or len(msg.name) != len(msg.position):
+            return
+        if len(set(msg.name)) != len(msg.name) or not all(name in self.head_motors for name in msg.name):
+            return
+        if not all(map(math.isfinite, msg.position)):
+            return
+        for name, target in zip(msg.name, msg.position):
+            motor = self.head_motors[name]
+            lower, upper = self.model.actuator_ctrlrange[motor]
+            self.data.ctrl[motor] = min(max(target, lower), upper)
+
+    def body_is_moving(self):
+        vx, vy, yaw = self.policy.command
+        return (math.hypot(vx, vy) > 0.02 or abs(yaw) > 0.025
+                or math.hypot(*self.local_velocity[3:5]) > 0.08
+                or abs(self.local_velocity[2]) > 0.12)
+
+    def update_head_lock(self):
+        if self.body_is_moving():
+            self.head_locked_until = self.data.time + 0.35
+        available = not self.fallen and self.data.time >= self.head_locked_until
+        if not available:
+            for motor in self.head_motors.values():
+                self.data.ctrl[motor] = 0.0
+        if available != self.head_available:
+            self.head_available = available
+            self.head_available_pub.publish(Bool(data=available))
 
     def receive_odom(self, msg):
         point = msg.pose.pose.position
@@ -131,8 +194,21 @@ class Rp1Simulation(Node):
         if self.sensors is not None and ready != self.ready:
             self.ready = ready
             self.ready_pub.publish(Bool(data=ready))
-        if not ready or now - self.last_command_time > COMMAND_TIMEOUT:
+        if not ready:
+            self.nav_command.fill(0)
+            self.manual_command.fill(0)
             self.policy.command.fill(0)
+        elif now - self.last_manual_time <= MANUAL_TIMEOUT:
+            if self.manual_command.any():
+                delta = self.manual_command - self.policy.command
+                self.policy.command += np.clip(delta, -MANUAL_STEP, MANUAL_STEP)
+            else:
+                self.policy.command.fill(0)
+        elif now - self.last_command_time <= COMMAND_TIMEOUT:
+            self.policy.command[:] = self.nav_command
+        else:
+            self.policy.command.fill(0)
+        self.update_head_lock()
         active = self.policy.active
         if not self.fallen:
             self.positions[active] = self.data.qpos[self.position_ids]
@@ -183,10 +259,21 @@ class Rp1Simulation(Node):
         self.truth_pub.publish(state)
         joints = JointState()
         joints.header.stamp = clock.clock
-        joints.name = self.controlled_joints
-        joints.position = self.data.qpos[self.position_ids].tolist()
-        joints.velocity = self.data.qvel[self.velocity_ids].tolist()
+        joints.name = self.joint_names
+        joints.position = self.data.qpos[self.state_position_ids].tolist()
+        joints.velocity = self.data.qvel[self.state_velocity_ids].tolist()
         self.joint_pub.publish(joints)
+
+    def render_camera(self, renderer, options):
+        if self.frame % 5 or not self.camera_pub.get_subscription_count():
+            return
+        renderer.update_scene(self.data, camera=CAMERA_FRAME, scene_option=options)
+        rgb = renderer.render()
+        msg = Image(height=CAMERA_HEIGHT, width=CAMERA_WIDTH, encoding='rgb8',
+                    step=CAMERA_WIDTH * 3, data=rgb.tobytes())
+        msg.header.frame_id = CAMERA_FRAME
+        msg.header.stamp = sim_stamp(self.data.time)
+        self.camera_pub.publish(msg)
 
 
 def open_viewer(node):
@@ -212,14 +299,22 @@ def main():
     parser.add_argument('--localize', action='store_true')
     parser.add_argument('--mid360-table', type=Path, help='MID-360 pattern for the localization stream')
     parser.add_argument('--gui', action='store_true', help='Show the native MuJoCo viewer')
+    parser.add_argument('--camera', action='store_true', help='Publish the RP1 head camera')
     args = parser.parse_args()
     if args.mid360_table is not None and not args.localize:
         parser.error('--mid360-table requires --localize')
     rclpy.init()
     node = None
+    renderer = None
     try:
-        node = Rp1Simulation(args.model, args.assets, args.scene, args.localize, args.gui, args.mid360_table)
+        node = Rp1Simulation(args.model, args.assets, args.scene, args.localize, args.gui,
+                             args.mid360_table, args.camera)
         with open_viewer(node) if args.gui else nullcontext() as window:
+            if args.camera:
+                renderer = mujoco.Renderer(node.model, height=CAMERA_HEIGHT, width=CAMERA_WIDTH)
+                options = mujoco.MjvOption()
+                options.geomgroup[3] = 0
+                options.sitegroup[SENSOR_SITE_GROUP] = 0
             node.get_logger().info('MuJoCo physics and policy running on CPU, listening on /rp1/cmd_vel')
             while rclpy.ok():
                 begin = time.monotonic()
@@ -229,12 +324,16 @@ def main():
                 viewing = window is not None and window.is_running()
                 with window.lock() if viewing else nullcontext():
                     node.step()
+                    if renderer is not None:
+                        node.render_camera(renderer, options)
                 if viewing and node.frame % 2 == 0:
                     window.sync(state_only=True)
                 time.sleep(max(0.0, CONTROL_DT - (time.monotonic() - begin)))
     except KeyboardInterrupt:
         pass
     finally:
+        if renderer is not None:
+            renderer.close()
         if node is not None:
             node.destroy_node()
         rclpy.try_shutdown()

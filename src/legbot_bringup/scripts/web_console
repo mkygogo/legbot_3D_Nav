@@ -13,7 +13,7 @@ from uuid import uuid4
 from ament_index_python.packages import get_package_share_directory
 import cv2
 from cv_bridge import CvBridge, CvBridgeError
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry
 import numpy as np
 import rclpy
@@ -21,13 +21,23 @@ from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from sensor_msgs.msg import Image, PointCloud2, PointField
+from sensor_msgs.msg import Image, JointState, PointCloud2, PointField
 from std_msgs.msg import Bool
 from visualization_msgs.msg import Marker
 
 OCCUPANCY_TOPIC = '/local_planner/grid_map/occupancy_inflate'
 OCCUPANCY_LIMIT = 24000
 OCCUPANCY_TIMEOUT = 3.0
+HEAD_JOINTS = ('head_yaw_joint', 'head_pitch_joint')
+MANUAL_COMMANDS = {
+    'forward': (0.40, 0.0, 0.0),
+    'backward': (-0.30, 0.0, 0.0),
+    'left': (0.0, 0.24, 0.0),
+    'right': (0.0, -0.24, 0.0),
+    'turn-left': (0.0, 0.0, 0.28),
+    'turn-right': (0.0, 0.0, -0.28),
+    'stop': (0.0, 0.0, 0.0),
+}
 
 
 def xyz(point):
@@ -116,6 +126,10 @@ class Console(Node):
         self.slam = self.declare_parameter('slam', 'fast-lio').value
         self.robot_label = self.declare_parameter('robot_label', '').value
         self.camera_enabled = self.declare_parameter('camera_enabled', True).value
+        self.head_enabled = self.declare_parameter('head_enabled', False).value
+        manual_topic = self.declare_parameter('manual_cmd_topic', '').value
+        self.manual_commands = self.create_publisher(Twist, manual_topic, 1) if manual_topic else None
+        self.manual_until = 0.0
         self.frame = self.declare_parameter('frame_id', 'odom').value
         self.session_id = uuid4().hex
         self.max_points = max(1, self.declare_parameter('max_points', 45000).value)
@@ -138,6 +152,9 @@ class Console(Node):
         self.camera = b''
         self.camera_sequence = 0
         self.camera_time = self.last_camera_attempt = 0.0
+        self.head = None
+        self.head_time = -math.inf
+        self.head_available = False
         self.cv_bridge = CvBridge()
         self.path = []
         self.ready = False
@@ -157,6 +174,11 @@ class Console(Node):
         if self.camera_enabled:
             self.create_subscription(Image, '/go2/front_camera/image',
                                      self.on_camera, qos_profile_sensor_data)
+        self.head_commands = None
+        if self.head_enabled:
+            self.head_commands = self.create_publisher(JointState, '/rp1/head_command', 1)
+            self.create_subscription(JointState, '/rp1/joint_states', self.on_head_pose, qos_profile_sensor_data)
+            self.create_subscription(Bool, '/rp1/head_available', self.on_head_available, latched)
         self.create_subscription(Odometry, '/fast_lio/odometry_base',
                                  self.on_pose, qos_profile_sensor_data)
         self.create_subscription(Marker, '/local_planner/optimal_path', self.on_path, 2)
@@ -273,6 +295,29 @@ class Console(Node):
                          'speed': speed if math.isfinite(speed) else None}
             self.pose_time = time.monotonic()
 
+    def on_head_pose(self, msg):
+        joints = dict(zip(msg.name, msg.position))
+        yaw, pitch = (joints.get(name, math.nan) for name in HEAD_JOINTS)
+        if math.isfinite(yaw) and math.isfinite(pitch):
+            with self.lock:
+                self.head = {'yaw': yaw, 'pitch': pitch}
+                self.head_time = time.monotonic()
+
+    def on_head_available(self, msg):
+        with self.lock:
+            self.head_available = msg.data
+
+    def can_control_head(self, now):
+        return (self.head_commands is not None and self.head_available
+                and now - self.head_time < 1.0 and now - self.camera_time < 2.0)
+
+    def send_head(self, yaw, pitch):
+        with self.lock:
+            if not self.can_control_head(time.monotonic()) or not self.head_commands.get_subscription_count():
+                return False
+            self.head_commands.publish(JointState(name=list(HEAD_JOINTS), position=[yaw, pitch]))
+            return True
+
     def on_path(self, msg):
         if msg.header.frame_id != self.frame or msg.type != Marker.LINE_STRIP:
             return
@@ -293,11 +338,17 @@ class Console(Node):
         goal = xyz(msg.pose.position)
         if all(math.isfinite(v) for v in goal):
             with self.lock:
-                self.goal = goal
-                self.goal_stamp = (msg.header.stamp.sec, msg.header.stamp.nanosec)
-                self.goal_time = time.monotonic()
-                self.mission = 'planning'
-                self.path = []
+                if self.manual_commands is not None and self.manual_until > time.monotonic():
+                    self.manual_commands.publish(Twist())
+                    self.manual_until = 0.0
+                self.track_goal(msg, goal)
+
+    def track_goal(self, msg, goal):
+        self.goal = goal
+        self.goal_stamp = (msg.header.stamp.sec, msg.header.stamp.nanosec)
+        self.goal_time = time.monotonic()
+        self.mission = 'planning'
+        self.path = []
 
     def on_arrival(self, msg):
         with self.lock:
@@ -309,6 +360,26 @@ class Console(Node):
         return (self.ready and self.pose is not None and now - self.pose_time < 3
                 and now - self.cloud_time < 3 and self.goals.get_subscription_count() > 0)
 
+    def can_drive(self, now):
+        return (self.manual_commands is not None and self.manual_commands.get_subscription_count() > 0
+                and self.mission in ('idle', 'arrived') and self.is_ready(now))
+
+    def send_drive(self, direction):
+        with self.lock:
+            now = time.monotonic()
+            if direction == 'stop':
+                if self.manual_until > now:
+                    self.manual_commands.publish(Twist())
+                    self.manual_until = 0.0
+                return True
+            if not self.can_drive(now):
+                return False
+            msg = Twist()
+            msg.linear.x, msg.linear.y, msg.angular.z = MANUAL_COMMANDS[direction]
+            self.manual_commands.publish(msg)
+            self.manual_until = now + 0.4
+            return True
+
     def snapshot(self):
         now = time.monotonic()
         with self.lock:
@@ -318,6 +389,9 @@ class Console(Node):
             return {
                 'session_id': self.session_id, 'frame': self.frame, 'slam': self.slam,
                 'robot_label': self.robot_label, 'camera_enabled': self.camera_enabled,
+                'head_enabled': self.head_enabled, 'head': self.head,
+                'head_available': self.can_control_head(now),
+                'manual_enabled': self.manual_commands is not None, 'manual_available': self.can_drive(now),
                 'pose': self.pose, 'ready': self.is_ready(now),
                 'cloud_live': now - self.cloud_time < 3,
                 'cloud_seq': self.sequence, 'points': len(self.cloud) // 12,
@@ -330,7 +404,8 @@ class Console(Node):
 
     def send_goal(self, x, y):
         with self.lock:
-            if not self.is_ready(time.monotonic()):
+            now = time.monotonic()
+            if self.manual_until > now or not self.is_ready(now):
                 return False
             px, py, _ = self.pose['position']
             yaw = math.atan2(y - py, x - px)
@@ -342,6 +417,8 @@ class Console(Node):
             msg.pose.position.x, msg.pose.position.y = x, y
             msg.pose.position.z = 0.0
             msg.pose.orientation.z, msg.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+            if self.manual_commands is not None:
+                self.track_goal(msg, xyz(msg.pose.position))
             self.goals.publish(msg)
             return True
 
@@ -414,32 +491,58 @@ class Handler(BaseHTTPRequestHandler):
             self.json(404, {'error': '页面不存在'})
 
     def do_POST(self):
-        if self.path != '/api/goal':
+        if self.path not in ('/api/goal', '/api/head', '/api/drive'):
             self.json(404, {'error': '接口不存在'})
+            return
+        head_request = self.path == '/api/head'
+        drive_request = self.path == '/api/drive'
+        if drive_request and self.server.console.manual_commands is None:
+            self.json(404, {'error': '手动移动未开启'})
+            return
+        if head_request and not self.server.console.head_enabled:
+            self.json(404, {'error': '头部控制未开启'})
             return
         origin = self.headers.get('Origin')
         if origin and origin != f"http://{self.headers.get('Host')}":
             self.json(403, {'error': '请从本控制台发送目标'})
             return
         if self.headers.get_content_type() != 'application/json':
-            self.json(415, {'error': '需要 JSON 目标坐标'})
+            self.json(415, {'error': '需要 JSON 数据'})
             return
         try:
             size = int(self.headers.get('Content-Length', '0'))
             if not 0 < size <= 1024:
                 raise ValueError
             data = json.loads(self.rfile.read(size))
-            x, y = data['x'], data['y']
-            if not all(type(v) in (float, int) and math.isfinite(v) and abs(v) < 10000
-                       for v in (x, y)):
-                raise ValueError
+            if drive_request:
+                direction = data['direction']
+                if not isinstance(direction, str) or direction not in MANUAL_COMMANDS:
+                    raise ValueError
+            else:
+                first, second = (data['yaw'], data['pitch']) if head_request else (data['x'], data['y'])
+                if not all(type(v) in (float, int) and math.isfinite(v) and abs(v) < 10000
+                           for v in (first, second)):
+                    raise ValueError
         except (ValueError, TypeError, KeyError, OverflowError, TimeoutError):
-            self.json(400, {'error': '目标坐标无效'})
+            error = {'/api/drive': '移动方向无效', '/api/head': '头部角度无效', '/api/goal': '目标坐标无效'}
+            self.json(400, {'error': error[self.path]})
             return
-        if self.server.console.send_goal(float(x), float(y)):
+        if drive_request:
+            if self.server.console.send_drive(direction):
+                self.json(202, {'accepted': True})
+            else:
+                self.json(409, {'error': '请等机器人就绪或当前导航结束'})
+        elif head_request:
+            if self.server.console.send_head(float(first), float(second)):
+                self.json(202, {'accepted': True})
+            else:
+                self.json(409, {'error': '等待机器人停稳后再转头'})
+        elif self.server.console.send_goal(float(first), float(second)):
             self.json(202, {'accepted': True})
         else:
-            self.json(409, {'error': '导航尚未就绪，请等待实时定位和点云'})
+            error = ('请松开移动按钮并等待导航就绪' if self.server.console.manual_commands is not None
+                     else '导航尚未就绪，请等待实时定位和点云')
+            self.json(409, {'error': error})
 
 
 class Server(ThreadingHTTPServer):

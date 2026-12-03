@@ -15,11 +15,15 @@ from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Bool
 
 SENSOR_POSITION = (0.27, 0.0, 0.53)
-# On the 24-DoF model the head shell is part of the link above the waist joints.
-MID360_MOUNT_BODY = 'waist_yaw_link'
-MID360_MOUNT_POSITION = (-0.02, 0.0, 0.47)
+# Centers in the new head's MJCF coordinates, measured from its CAD mesh.
+HEAD_BODY = 'head_pitch_link'
+MID360_MOUNT_POSITION = (0.0, 0.0, 0.135)
+HEAD_CAMERA_POSITION = (0.079, 0.002, 0.067)
+HEAD_JOINTS = ('head_yaw_joint', 'head_pitch_joint')
+HEAD_COMMAND_TOPIC = '/rp1/head_command'
+HEAD_AVAILABLE_TOPIC = '/rp1/head_available'
 # The scanner is inverted for downward coverage. Publish IMU vectors in the
-# axes of the upper body so FAST-LIO starts with a Z-up odometry frame.
+# axes of the head so FAST-LIO starts with a Z-up odometry frame.
 MID360_LIDAR_QUAT = (0, 1, 0, 0)  # w, x, y, z
 MID360_LIDAR_IN_IMU = (-0.011, 0.02329, -0.04412)
 MID360_IMU_POSITION = tuple(position - offset
@@ -34,6 +38,7 @@ SCAN_TOPIC = '/rp1/lidar/scan'
 POINT_TOPIC = SCAN_TOPIC + '/points'
 IMU_TOPIC = '/rp1/lidar/imu'
 COMMAND_TOPIC = '/rp1/cmd_vel'
+MANUAL_COMMAND_TOPIC = '/rp1/manual_cmd_vel'
 READY_TOPIC = '/rp1/nav_ready'
 TRUTH_TOPIC = '/rp1/ground_truth'
 ZERO = (0.0, 0.0, 0.0)

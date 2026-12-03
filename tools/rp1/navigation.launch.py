@@ -14,7 +14,7 @@ import yaml
 
 from navigation import (
     CAMERA_FRAME, CAMERA_POSITION, CAMERA_TOPIC, COMMAND_TOPIC, IMU_FRAME, IMU_TOPIC,
-    LIDAR_FRAME, MID360_LIDAR_IN_IMU, MID360_LIDAR_QUAT,
+    LIDAR_FRAME, MANUAL_COMMAND_TOPIC, MID360_LIDAR_IN_IMU, MID360_LIDAR_QUAT,
     MID360_LIDAR_ROTATION, POINT_TOPIC, READY_TOPIC, SENSOR_POSITION,
 )
 
@@ -69,8 +69,8 @@ def setup(context):
     mid360 = LaunchConfiguration('lidar').perform(context) == 'mid360'
     flat_navigation = mujoco and scene in ('cylinders', 'room')
     scan = scan or web
-    camera = slam == 'fast-livo2-livo'
-    if mujoco and camera:
+    livo_camera = slam == 'fast-livo2-livo'
+    if mujoco and livo_camera:
         raise ValueError('The MuJoCo navigation backend requires FAST-LIO')
     if mid360 and not mujoco:
         raise ValueError('The MID-360 sensor model requires the MuJoCo backend')
@@ -79,10 +79,12 @@ def setup(context):
         raise ValueError('mujoco_max_speed must be greater than 0 and at most 0.60 m/s')
     simulator = ['/usr/bin/python3', '/demo/simulation.py', '/rp1', '/motion.npz', '/logs', '--localize']
     if mujoco:
-        simulator = ['/usr/bin/python3', '/demo/mujoco_sim.py', '/mujoco/model/robot_24dof.xml',
+        simulator = ['/usr/bin/python3', '/demo/mujoco_sim.py', '/rp1-description/mjcf/robot_24dof.xml',
                      '/rp1', '--localize', '--scene', f'/demo/scenes/{scene}.xml']
         if mid360:
             simulator.extend(['--mid360-table', '/mujoco/mid360.npy'])
+        if web:
+            simulator.append('--camera')
     if gui:
         simulator.append('--gui')
     bridge_arguments = [
@@ -90,7 +92,7 @@ def setup(context):
         POINT_TOPIC + '@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked',
         IMU_TOPIC + '@sensor_msgs/msg/Imu[gz.msgs.IMU',
     ]
-    if camera:
+    if livo_camera:
         simulator.append('--camera')
         bridge_arguments.append(CAMERA_TOPIC + '@sensor_msgs/msg/Image[gz.msgs.Image')
     lidar_transform = []
@@ -112,12 +114,12 @@ def setup(context):
         actions.append(Node(package='ros_gz_bridge', executable='parameter_bridge', arguments=bridge_arguments,
                             remappings=[('/world/rp1_flat/clock', '/clock')], output='screen'))
     mapping = localization(bringup, output, slam, mid360)
-    if camera:
+    if livo_camera:
         # Do not include the robot's initial contact and settling in IMU calibration.
         actions.extend([SetUseSimTime(True), ROSTimer(period=3.0, actions=[mapping])])
     else:
         actions.append(mapping)
-    if camera:
+    if livo_camera:
         cx, cy, cz = map(str, CAMERA_POSITION)
         actions.append(Node(package='tf2_ros', executable='static_transform_publisher', arguments=[
             '--x', cx, '--y', cy, '--z', cz, '--roll', '-1.57079632679', '--yaw', '-1.57079632679',
@@ -150,7 +152,9 @@ def setup(context):
             launch_arguments={'bind': '0.0.0.0', 'robot_label': 'RP1', 'slam': slam,
                               'goal_topic': '/scan/goal', 'ready_topic': READY_TOPIC,
                               'camera_topic': CAMERA_TOPIC,
-                              'camera_enabled': str(camera).lower()}.items()))
+                              'camera_enabled': str(mujoco or livo_camera).lower(),
+                              'head_enabled': str(mujoco).lower(),
+                              'manual_cmd_topic': MANUAL_COMMAND_TOPIC if mujoco else ''}.items()))
     if gui and not mujoco:
         rviz = output / 'rp1.rviz'
         config = yaml.safe_load(Path('/g1/fastlio.rviz').read_text())
