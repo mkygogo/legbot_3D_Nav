@@ -40,6 +40,7 @@ IMU_TOPIC = '/rp1/lidar/imu'
 COMMAND_TOPIC = '/rp1/cmd_vel'
 MANUAL_COMMAND_TOPIC = '/rp1/manual_cmd_vel'
 READY_TOPIC = '/rp1/nav_ready'
+FALLEN_TOPIC = '/rp1/fallen'
 TRUTH_TOPIC = '/rp1/ground_truth'
 ZERO = (0.0, 0.0, 0.0)
 

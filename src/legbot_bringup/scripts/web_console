@@ -29,6 +29,9 @@ OCCUPANCY_TOPIC = '/local_planner/grid_map/occupancy_inflate'
 OCCUPANCY_LIMIT = 24000
 OCCUPANCY_TIMEOUT = 3.0
 HEAD_JOINTS = ('head_yaw_joint', 'head_pitch_joint')
+MOTION_STALL_TIME = 6.0
+MOTION_COMMAND_TIMEOUT = 2.0
+MOTION_WAIT_TIME = 4.0
 MANUAL_COMMANDS = {
     'forward': (0.40, 0.0, 0.0),
     'backward': (-0.30, 0.0, 0.0),
@@ -42,6 +45,10 @@ MANUAL_COMMANDS = {
 
 def xyz(point):
     return [point.x, point.y, point.z]
+
+
+def yaw_from_orientation(q):
+    return math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
 
 
 def pack_cloud(msg, limit, rgb=False):
@@ -127,6 +134,7 @@ class Console(Node):
         self.robot_label = self.declare_parameter('robot_label', '').value
         self.camera_enabled = self.declare_parameter('camera_enabled', True).value
         self.head_enabled = self.declare_parameter('head_enabled', False).value
+        self.motion_diagnostics = self.declare_parameter('rp1_motion_diagnostics', False).value
         manual_topic = self.declare_parameter('manual_cmd_topic', '').value
         self.manual_commands = self.create_publisher(Twist, manual_topic, 1) if manual_topic else None
         self.manual_until = 0.0
@@ -163,6 +171,12 @@ class Console(Node):
         self.goal_stamp = None
         self.goal_time = 0.0
         self.last_cloud_attempt = 0.0
+        self.fallen = False
+        self.motion_pose_time = -math.inf
+        self.motion_command = None
+        self.motion_command_time = self.motion_last_active = -math.inf
+        self.motion_mode = None
+        self.motion_anchor = None
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.goals = self.create_publisher(PoseStamped, '/scan/waypoint_input', 1)
@@ -181,6 +195,11 @@ class Console(Node):
             self.create_subscription(Bool, '/rp1/head_available', self.on_head_available, latched)
         self.create_subscription(Odometry, '/fast_lio/odometry_base',
                                  self.on_pose, qos_profile_sensor_data)
+        if self.motion_diagnostics:
+            self.create_subscription(Bool, '/rp1/fallen', self.on_fallen, latched)
+            self.create_subscription(Twist, '/rp1/cmd_vel', self.on_motion_command, qos_profile_sensor_data)
+            self.create_subscription(Odometry, '/rp1/ground_truth',
+                                     self.on_motion_pose, qos_profile_sensor_data)
         self.create_subscription(Marker, '/local_planner/optimal_path', self.on_path, 2)
         self.create_subscription(Bool, '/go2/demo_ready', self.on_ready, latched)
         self.create_subscription(PoseStamped, '/scan/goal', self.on_goal, 10)
@@ -287,13 +306,56 @@ class Console(Node):
         q = msg.pose.pose.orientation
         if not all(math.isfinite(v) for v in (*position, q.x, q.y, q.z, q.w)):
             return
-        yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
+        yaw = yaw_from_orientation(q)
         velocity = msg.twist.twist.linear
         speed = math.hypot(velocity.x, velocity.y)
         with self.lock:
             self.pose = {'position': position, 'yaw': yaw,
                          'speed': speed if math.isfinite(speed) else None}
             self.pose_time = time.monotonic()
+
+    def on_fallen(self, msg):
+        with self.lock:
+            self.fallen = msg.data
+
+    def on_motion_command(self, msg):
+        x, y, yaw = msg.linear.x, msg.linear.y, msg.angular.z
+        if not all(math.isfinite(v) for v in (x, y, yaw)):
+            return
+        speed = math.hypot(x, y)
+        mode = 'translate' if speed >= 0.08 else 'rotate' if abs(yaw) >= 0.12 else None
+        now = time.monotonic()
+        with self.lock:
+            if mode != self.motion_mode or now - self.motion_command_time >= MOTION_COMMAND_TIMEOUT:
+                self.motion_anchor = None
+            self.motion_mode = mode
+            self.motion_command = {'speed': speed, 'yaw_rate': yaw}
+            self.motion_command_time = now
+            if mode is not None:
+                self.motion_last_active = now
+
+    def on_motion_pose(self, msg):
+        pose = msg.pose.pose
+        x, y = pose.position.x, pose.position.y
+        q = pose.orientation
+        if not all(math.isfinite(v) for v in (x, y, q.x, q.y, q.z, q.w)):
+            return
+        yaw = yaw_from_orientation(q)
+        now = time.monotonic()
+        with self.lock:
+            if now - self.motion_pose_time >= 3:
+                self.motion_anchor = None
+            self.motion_pose_time = now
+            if self.motion_mode is None or now - self.motion_command_time >= MOTION_COMMAND_TIMEOUT:
+                self.motion_anchor = None
+                return
+            if self.motion_anchor is not None:
+                ax, ay, heading, _ = self.motion_anchor
+                moved = (math.hypot(x - ax, y - ay) >= 0.12 if self.motion_mode == 'translate'
+                         else abs(math.remainder(yaw - heading, 2 * math.pi)) >= 0.15)
+                if not moved:
+                    return
+            self.motion_anchor = (x, y, yaw, now)
 
     def on_head_pose(self, msg):
         joints = dict(zip(msg.name, msg.position))
@@ -349,6 +411,7 @@ class Console(Node):
         self.goal_time = time.monotonic()
         self.mission = 'planning'
         self.path = []
+        self.motion_anchor = None
 
     def on_arrival(self, msg):
         with self.lock:
@@ -380,6 +443,30 @@ class Console(Node):
             self.manual_until = now + 0.4
             return True
 
+    def motion_snapshot(self, now, mission):
+        if not self.motion_diagnostics:
+            return None
+        command_live = now - self.motion_command_time < MOTION_COMMAND_TIMEOUT
+        command = self.motion_command if command_live else None
+        state = None
+        if self.fallen:
+            state = 'fallen'
+        elif self.motion_pose_time != -math.inf and now - self.motion_pose_time >= 3:
+            state = 'simulation_stale'
+        elif self.pose is not None and now - self.pose_time >= 3:
+            state = 'localization_stale'
+        elif self.sequence and now - self.cloud_time >= 3:
+            state = 'cloud_stale'
+        elif mission in ('moving', 'no_plan'):
+            if not command_live:
+                state = 'command_stale'
+            elif self.motion_mode and self.motion_anchor is not None:
+                if now - self.motion_anchor[3] >= MOTION_STALL_TIME:
+                    state = 'turn_stalled' if self.motion_mode == 'rotate' else 'stalled'
+            elif mission == 'moving' and now - max(self.goal_time, self.motion_last_active) >= MOTION_WAIT_TIME:
+                state = 'waiting_for_motion'
+        return {'state': state, 'command': command}
+
     def snapshot(self):
         now = time.monotonic()
         with self.lock:
@@ -393,6 +480,7 @@ class Console(Node):
                 'head_available': self.can_control_head(now),
                 'manual_enabled': self.manual_commands is not None, 'manual_available': self.can_drive(now),
                 'pose': self.pose, 'ready': self.is_ready(now),
+                'motion': self.motion_snapshot(now, mission),
                 'cloud_live': now - self.cloud_time < 3,
                 'cloud_seq': self.sequence, 'points': len(self.cloud) // 12,
                 'rgb_live': now - self.rgb_time < 3,

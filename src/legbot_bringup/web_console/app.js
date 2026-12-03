@@ -267,8 +267,6 @@ function updateGoal() {
 function updateState() {
   updateGround();
   const online = connected && state?.ready;
-  ui.status.textContent = online ? '导航就绪' : connected ? '等待导航' : '连接已断开';
-  ui['status-light'].className = online ? 'online' : connected ? '' : 'offline';
   const slamLabels = {
     'fast-lio': 'FAST-LIO', 'fast-livo2-lio': 'FAST-LIVO2 LIO', 'fast-livo2-livo': 'FAST-LIVO2 LIVO',
   };
@@ -283,7 +281,29 @@ function updateState() {
   const mission = {
     idle: '待命', planning: '规划中', no_plan: '未收到轨迹', moving: '执行中', arrived: '已到达',
   };
-  ui.mission.textContent = mission[state?.mission] ?? '—';
+  const motion = connected ? state?.motion : null;
+  const diagnostics = {
+    stalled: ['步态卡住', '持续收到移动指令，但近 6 秒的实际平移未达到 0.12 m。'],
+    turn_stalled: ['转向卡住', '持续收到转向指令，但近 6 秒的实际转角未达到约 9°。'],
+    waiting_for_motion: ['等待移动指令', '导航任务仍在进行，暂时没有足以驱动步态的速度指令。'],
+    command_stale: ['速度指令中断', '导航任务未结束，近期没有收到速度指令。'],
+    fallen: ['机器人摔倒', 'MuJoCo 检测到摔倒，已停止步态。'],
+    localization_stale: ['定位中断', '近期没有收到 FAST-LIO 里程计。'],
+    cloud_stale: ['点云中断', '近期没有收到注册点云。'],
+    simulation_stale: ['仿真数据中断', '近期没有收到 MuJoCo 机身位姿。'],
+  };
+  const warning = diagnostics[motion?.state];
+  ui.status.textContent = warning?.[0] ?? (online ? '导航就绪' : connected ? '等待导航' : '连接已断开');
+  ui['status-light'].className = warning ? 'warning' : online ? 'online' : connected ? '' : 'offline';
+  ui.mission.classList.toggle('motion-warning', Boolean(warning));
+  const missionLabel = warning?.[0] ?? (connected ? mission[state?.mission] : '连接中断') ?? '—';
+  if (ui.mission.textContent !== missionLabel) ui.mission.textContent = missionLabel;
+  ui['motion-detail'].hidden = !warning;
+  ui['motion-detail'].textContent = warning?.[1] ?? '';
+  ui['motion-command-row'].hidden = !motion;
+  const command = motion?.command;
+  ui['motion-command'].textContent = command ?
+    `${command.speed.toFixed(2)} m/s · ${command.yaw_rate.toFixed(2)} rad/s` : '—';
   const pose = state?.pose;
   if (pose) {
     world(robot.position, pose.position);

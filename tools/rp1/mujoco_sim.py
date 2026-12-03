@@ -20,7 +20,7 @@ from std_msgs.msg import Bool
 
 from mujoco_sensors import SENSOR_SITE_GROUP, MujocoSensors, add_sensors, sim_stamp
 from navigation import (
-    CAMERA_FRAME, CAMERA_TOPIC, COMMAND_TOPIC, HEAD_AVAILABLE_TOPIC, HEAD_BODY,
+    CAMERA_FRAME, CAMERA_TOPIC, COMMAND_TOPIC, FALLEN_TOPIC, HEAD_AVAILABLE_TOPIC, HEAD_BODY,
     HEAD_CAMERA_POSITION, HEAD_COMMAND_TOPIC, HEAD_JOINTS, MANUAL_COMMAND_TOPIC, READY_TOPIC, TRUTH_TOPIC,
 )
 
@@ -113,6 +113,8 @@ class Rp1Simulation(Node):
         self.mid360 = self.sensors.mid360 if self.sensors is not None else None
         self.frame = 0
         self.fallen = False
+        self.fallen_pub = self.create_publisher(Bool, FALLEN_TOPIC, latched)
+        self.fallen_pub.publish(Bool(data=False))
         self.last_odom = self.last_cloud = -math.inf
         self.ready = None
         if localize:
@@ -184,6 +186,7 @@ class Rp1Simulation(Node):
         gravity = -self.data.xmat[self.base_id].reshape(3, 3)[2]
         if not self.fallen and (self.data.qpos[2] < 0.5 or gravity[2] > -0.5):
             self.fallen = True
+            self.fallen_pub.publish(Bool(data=True))
             self.data.ctrl.fill(0)
             self.get_logger().warning(
                 f'RP1 fell at {self.data.time:.2f} s in MuJoCo '

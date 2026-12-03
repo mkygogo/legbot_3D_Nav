@@ -18,6 +18,7 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_enabled', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('camera_topic', default_value='/go2/front_camera/image'),
         DeclareLaunchArgument('head_enabled', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('rp1_motion_diagnostics', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('manual_cmd_topic', default_value=''),
         DeclareLaunchArgument('robot_label', default_value=''),
         Node(
@@ -29,6 +30,8 @@ def generate_launch_description():
                 'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
                 'camera_enabled': ParameterValue(LaunchConfiguration('camera_enabled'), value_type=bool),
                 'head_enabled': ParameterValue(LaunchConfiguration('head_enabled'), value_type=bool),
+                'rp1_motion_diagnostics': ParameterValue(
+                    LaunchConfiguration('rp1_motion_diagnostics'), value_type=bool),
                 'manual_cmd_topic': ParameterValue(LaunchConfiguration('manual_cmd_topic'), value_type=str),
                 'robot_label': ParameterValue(LaunchConfiguration('robot_label'), value_type=str),
             }],

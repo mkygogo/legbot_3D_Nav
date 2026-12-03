@@ -154,6 +154,7 @@ def setup(context):
                               'camera_topic': CAMERA_TOPIC,
                               'camera_enabled': str(mujoco or livo_camera).lower(),
                               'head_enabled': str(mujoco).lower(),
+                              'rp1_motion_diagnostics': str(mujoco).lower(),
                               'manual_cmd_topic': MANUAL_COMMAND_TOPIC if mujoco else ''}.items()))
     if gui and not mujoco:
         rviz = output / 'rp1.rviz'

@@ -29,6 +29,7 @@ h1 span { font-size: .88rem; color: var(--subtle); margin-left: 8px; font-weight
 .connection { display: flex; align-items: center; gap: 8px; font-size: .88rem; color: var(--subtle); white-space: nowrap; }
 .connection i { width: 8px; height: 8px; border-radius: 50%; background: #ffbc72; }
 .connection i.online { background: var(--accent); box-shadow: 0 0 13px #64e6dc66; }
+.connection i.warning { background: #ffba70; }
 .connection i.offline { background: #ff829a; }
 main {
   --workspace-height: max(530px, calc(100dvh - 124px));
@@ -170,6 +171,8 @@ details[open] > summary::before { transform: rotate(45deg); }
 .telemetry dl { margin: 0; }
 .telemetry dl div { display: flex; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: .84rem; }
 .telemetry dl div:last-child { padding-bottom: 0; border-bottom: 0; }
+#mission.motion-warning, .telemetry .motion-detail { color: #ffba70; }
+.telemetry .motion-detail { margin: 8px 0 0; }
 dt { color: var(--subtle); }
 dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 @media (max-width: 850px) {

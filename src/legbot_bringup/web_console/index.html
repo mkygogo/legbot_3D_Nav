@@ -65,11 +65,13 @@
           <summary>机器人状态</summary>
           <div class="panel-body">
             <dl>
-              <div><dt>任务</dt><dd id="mission">待命</dd></div>
+              <div><dt>任务</dt><dd id="mission" aria-live="polite">待命</dd></div>
               <div><dt>速度</dt><dd id="speed">—</dd></div>
+              <div id="motion-command-row" hidden><dt>导航指令</dt><dd id="motion-command">—</dd></div>
               <div><dt>位置 XY</dt><dd id="position">—</dd></div>
               <div><dt>每帧点数</dt><dd id="point-count">—</dd></div>
             </dl>
+            <p id="motion-detail" class="motion-detail" hidden></p>
           </div>
         </details>
         <details class="panel" open>
