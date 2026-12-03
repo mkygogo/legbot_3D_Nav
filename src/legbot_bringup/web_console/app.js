@@ -53,6 +53,20 @@ const pathLine = new THREE.Line(pathGeometry, new THREE.LineBasicMaterial({ colo
 pathLine.frustumCulled = false;
 scene.add(pathLine);
 
+const measureGeometry = new THREE.BufferGeometry();
+const measurePositions = new THREE.BufferAttribute(new Float32Array(6), 3);
+measureGeometry.setAttribute('position', measurePositions);
+const measureLine = new THREE.Line(measureGeometry,
+  new THREE.LineBasicMaterial({ color: 0xedc7ff, depthTest: false, depthWrite: false }));
+measureLine.frustumCulled = false;
+measureLine.renderOrder = 3;
+measureLine.visible = false;
+scene.add(measureLine);
+const measurePoints = [];
+const measureMarkers = [ui['measure-a'], ui['measure-b']];
+const projectedPoint = new THREE.Vector3();
+let measuring = false;
+
 const frames = [];
 const rgbFrames = [];
 const occupancyCellSize = 0.096;
@@ -156,6 +170,16 @@ function draw() {
   for (const layer of rgbFrames) layer.visible = !showHistory;
   if (occupancyMesh) occupancyMesh.visible = connected && ui['show-occupancy'].checked;
   renderer.render(scene, camera);
+  if (!measurePoints.length) return;
+  const { clientWidth, clientHeight } = renderer.domElement;
+  measurePoints.forEach((point, i) => {
+    const marker = measureMarkers[i];
+    const { x, y, z } = projectedPoint.copy(point).project(camera);
+    marker.hidden = Math.abs(x) > 1 || Math.abs(y) > 1 || Math.abs(z) > 1;
+    if (marker.hidden) return;
+    marker.style.left = `${(x + 1) * clientWidth / 2}px`;
+    marker.style.top = `${(1 - y) * clientHeight / 2}px`;
+  });
 }
 
 function resize() {
@@ -176,12 +200,7 @@ function setView(mode) {
   for (const name of ['orbit', 'overhead', 'fps']) {
     ui[name].setAttribute('aria-pressed', String(name === mode));
   }
-  const hints = {
-    orbit: '单击设目标 · 拖动旋转 · 滚轮缩放 · 右键平移',
-    overhead: '单击设目标 · 拖动平移 · 滚轮缩放',
-    fps: '单击设目标 · 拖动转头 · 滚轮前后移动',
-  };
-  ui['map-hint'].textContent = hints[mode];
+  updateMapHint();
   if (mode === 'fps') {
     focus();
     return;
@@ -223,7 +242,7 @@ function updateGround() {
 }
 
 function updateGoal() {
-  ui.viewport.classList.toggle('picking', Boolean(connected && state?.ready && !sending));
+  ui.viewport.classList.toggle('picking', measuring || Boolean(connected && state?.ready && !sending));
   const target = pending ?? state?.goal;
   ui['target-x'].textContent = target ? target[0].toFixed(2) : '—';
   ui['target-y'].textContent = target ? target[1].toFixed(2) : '—';
@@ -257,9 +276,7 @@ function updateState() {
     state?.cloud_live ? '高度着色' : '等待点云';
   ui['cloud-status'].textContent = connected ?
     [state?.robot_label, slamLabels[state?.slam], cloudStatus].filter(Boolean).join(' · ') : '等待点云';
-  const cameraDisabled = state?.camera_enabled === false;
-  ui['camera-panel'].hidden = cameraDisabled;
-  ui.map.classList.toggle('camera-disabled', cameraDisabled);
+  ui['camera-panel'].hidden = state?.camera_enabled === false;
   updateHeadControl();
   ui['frame-label'].textContent = state?.frame?.toUpperCase() ?? 'ODOM';
   ui['point-count'].textContent = state?.points ? state.points.toLocaleString() : '—';
@@ -386,6 +403,8 @@ async function refresh() {
       trimCloudLayers(rgbFrames, 0);
       cloudSeq = rgbSeq = 0;
       clearOccupancy();
+      measurePoints.length = 0;
+      updateMeasurement();
       initialFocus = false;
       if (history) {
         scene.remove(history.layer);
@@ -492,7 +511,7 @@ async function refreshOccupancy() {
 
 function updateDriveControls() {
   const available = state.manual_available;
-  ui['drive-controls'].hidden = !state.manual_enabled;
+  ui['drive-panel'].hidden = !state.manual_enabled;
   ui['drive-controls'].title = available ? '' : '请等机器人就绪或当前导航结束';
   for (const button of driveButtons) button.disabled = !available;
   if (!available) stopDrive();
@@ -699,6 +718,82 @@ function pickLocation(event) {
   return Math.max(Math.abs(local.x), Math.abs(local.z)) <= gridSize / 2 ? location : null;
 }
 
+function updateMapHint() {
+  const hints = {
+    orbit: '拖动旋转 · 滚轮缩放 · 右键平移',
+    overhead: '拖动平移 · 滚轮缩放',
+    fps: '拖动转头 · 滚轮前后移动',
+  };
+  const [a, b] = measurePoints;
+  const measureHint = b ? `A–B ${a.distanceTo(b).toFixed(3)} m · 单击重新选点` :
+    a ? '选点 B' : '选点 A';
+  const action = measuring ? `测距中 · ${measureHint} · Esc 退出` : '单击设目标';
+  ui['map-hint'].classList.toggle('measuring', measuring);
+  ui['map-hint'].textContent = `${action} · ${hints[viewMode]}`;
+}
+
+function updateMeasurement(message) {
+  const [a, b] = measurePoints;
+  measureLine.visible = Boolean(b);
+  if (b) {
+    measurePositions.setXYZ(0, a.x, a.y, a.z);
+    measurePositions.setXYZ(1, b.x, b.y, b.z);
+    measurePositions.needsUpdate = true;
+  }
+  measureMarkers.forEach((marker, i) => { if (!measurePoints[i]) marker.hidden = true; });
+  ui['measure-toggle'].setAttribute('aria-pressed', String(measuring));
+  ui['measure-clear'].disabled = !a;
+  const status = ui['measure-status'];
+  status.classList.toggle('has-distance', Boolean(b && !message));
+  status.textContent = message ?? (b ?
+    `A–B 三维距离 ${a.distanceTo(b).toFixed(3)} m` :
+    measuring ? `单击点云选取点 ${a ? 'B' : 'A'}。` : '开启后，在点云中依次选两点。');
+  updateMapHint();
+  updateGoal();
+  draw();
+}
+
+function pickMeasurementPoint(event) {
+  const { left, top, width, height } = renderer.domElement.getBoundingClientRect();
+  const layers = history?.layer.visible ? [history.layer] : [...frames, ...rgbFrames];
+  const worldToClip = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const localToClip = new THREE.Matrix4();
+  let distanceSquared = 9 ** 2;
+  let depth = Infinity;
+  let point = null;
+  for (const layer of layers) {
+    if (!layer.visible) continue;
+    localToClip.multiplyMatrices(worldToClip, layer.matrixWorld);
+    const positions = layer.geometry.getAttribute('position');
+    const { start, count } = layer.geometry.drawRange;
+    const end = Math.min(positions.count, start + count);
+    for (let i = start; i < end; i++) {
+      const { x, y, z } = projectedPoint.fromBufferAttribute(positions, i).applyMatrix4(localToClip);
+      if (Math.abs(z) > 1) continue;
+      const dx = left + (x + 1) * width / 2 - event.clientX;
+      const dy = top + (1 - y) * height / 2 - event.clientY;
+      const candidate = dx * dx + dy * dy;
+      if (candidate > distanceSquared || (candidate === distanceSquared && z >= depth)) continue;
+      point ??= new THREE.Vector3();
+      point.fromBufferAttribute(positions, i).applyMatrix4(layer.matrixWorld);
+      distanceSquared = candidate;
+      depth = z;
+    }
+  }
+  return point;
+}
+
+function measureAt(event) {
+  const point = pickMeasurementPoint(event);
+  if (!point) {
+    if (measurePoints.length < 2) updateMeasurement('未选中点云，请点击有点的位置。');
+    return;
+  }
+  if (measurePoints.length === 2) measurePoints.length = 0;
+  measurePoints.push(point);
+  updateMeasurement();
+}
+
 async function choose(event) {
   if (!connected || !state?.ready || sending) return;
   const location = pickLocation(event);
@@ -767,7 +862,10 @@ ui.viewport.addEventListener('pointermove', event => {
 ui.viewport.addEventListener('pointerup', event => {
   if (drag?.id !== event.pointerId) return;
   if (!drag.moved && drag.button === 0 &&
-      Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) choose(event);
+      Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) {
+    if (measuring) measureAt(event);
+    else choose(event);
+  }
   drag = null;
 });
 ui.viewport.addEventListener('pointercancel', () => { drag = null; });
@@ -801,7 +899,30 @@ ui['show-occupancy'].addEventListener('change', () => {
   clearOccupancy();
   draw();
 });
+ui['measure-toggle'].addEventListener('click', () => {
+  measuring = !measuring;
+  updateMeasurement();
+});
+ui['measure-clear'].addEventListener('click', () => {
+  measurePoints.length = 0;
+  updateMeasurement();
+});
+for (const panel of [ui.sidebar, ui['drive-panel'], ui['camera-panel']]) {
+  panel.addEventListener('toggle', () => {
+    if (panel.open) return;
+    if (panel !== ui['camera-panel']) stopDrive();
+    if (panel !== ui['drive-panel']) {
+      headDrag = null;
+      headTarget = null;
+      updateHeadControl();
+    }
+  });
+}
 window.addEventListener('keydown', event => {
+  if (event.code === 'Escape' && measuring) {
+    measuring = false;
+    updateMeasurement();
+  }
   if (!cameraKeys.has(event.code) || event.altKey || event.ctrlKey || event.metaKey ||
       event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
   event.preventDefault();

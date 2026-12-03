@@ -19,6 +19,8 @@
   <main>
     <section id="map" class="map" aria-label="实时点云地图">
       <div id="viewport" class="viewport"></div>
+      <span id="measure-a" class="measure-point" aria-hidden="true" hidden>A</span>
+      <span id="measure-b" class="measure-point" aria-hidden="true" hidden>B</span>
       <div class="map-heading">
         <h2>实时点云</h2>
         <div><span id="frame-label">ODOM</span><span id="cloud-status">等待数据</span></div>
@@ -44,47 +46,62 @@
           <p>WASD 平移 · Q 下降 · E 上升</p>
         </div>
       </div>
-      <section id="camera-panel" class="camera-panel" aria-label="机器人前置相机">
-        <div id="drive-controls" class="drive-controls" role="group" aria-label="按住控制机器人移动" hidden>
-          <button type="button" data-drive="turn-left" aria-label="左转" title="按住左转">↶</button>
-          <button type="button" data-drive="left" aria-label="左移" title="按住左移">←</button>
-          <button type="button" data-drive="forward" aria-label="前进" title="按住前进">↑</button>
-          <button type="button" data-drive="backward" aria-label="后退" title="按住后退">↓</button>
-          <button type="button" data-drive="right" aria-label="右移" title="按住右移">→</button>
-          <button type="button" data-drive="turn-right" aria-label="右转" title="按住右转">↷</button>
-        </div>
-        <div class="camera-feed">
-          <header>
-            <h3>前置相机</h3>
-            <span id="camera-status">等待画面</span>
-          </header>
+    </section>
+    <details id="sidebar" class="sidebar" open>
+      <summary class="sidebar-title">工具栏</summary>
+      <aside class="sidebar-panels">
+        <details class="panel task" open>
+          <summary>导航目标</summary>
+          <div class="panel-body">
+            <p>单击点云或地面发送导航目标。</p>
+            <div class="target">
+              <div><span>X</span><strong id="target-x">—</strong><small>m</small></div>
+              <div><span>Y</span><strong id="target-y">—</strong><small>m</small></div>
+            </div>
+            <p class="feedback" id="feedback" role="status"></p>
+          </div>
+        </details>
+        <details class="panel telemetry" open>
+          <summary>机器人状态</summary>
+          <div class="panel-body">
+            <dl>
+              <div><dt>任务</dt><dd id="mission">待命</dd></div>
+              <div><dt>速度</dt><dd id="speed">—</dd></div>
+              <div><dt>位置 XY</dt><dd id="position">—</dd></div>
+              <div><dt>每帧点数</dt><dd id="point-count">—</dd></div>
+            </dl>
+          </div>
+        </details>
+        <details class="panel" open>
+          <summary>点云工具</summary>
+          <div class="panel-body">
+            <div class="measure-controls">
+              <button id="measure-toggle" type="button" aria-pressed="false">两点测距</button>
+              <button id="measure-clear" type="button" disabled>清除</button>
+            </div>
+            <output id="measure-status" aria-live="polite">开启后，在点云中依次选两点。</output>
+          </div>
+        </details>
+        <details id="drive-panel" class="panel" open hidden>
+          <summary>方向控制</summary>
+          <div id="drive-controls" class="drive-controls panel-body" role="group" aria-label="按住控制机器人移动">
+            <button type="button" data-drive="turn-left" aria-label="左转" title="按住左转">↶</button>
+            <button type="button" data-drive="left" aria-label="左移" title="按住左移">←</button>
+            <button type="button" data-drive="forward" aria-label="前进" title="按住前进">↑</button>
+            <button type="button" data-drive="backward" aria-label="后退" title="按住后退">↓</button>
+            <button type="button" data-drive="right" aria-label="右移" title="按住右移">→</button>
+            <button type="button" data-drive="turn-right" aria-label="右转" title="按住右转">↷</button>
+          </div>
+        </details>
+        <details id="camera-panel" class="panel" open>
+          <summary>前置相机 <span id="camera-status">等待画面</span></summary>
           <div id="camera-preview" class="camera-preview">
             <img id="camera-image" alt="机器人前置相机实时画面" draggable="false" hidden>
             <span id="camera-placeholder">等待相机连接</span>
           </div>
-        </div>
-      </section>
-    </section>
-    <aside>
-      <section class="panel task">
-        <h2>导航目标</h2>
-        <p>直接单击点云或地面，即可发送导航目标。</p>
-        <div class="target">
-          <div><span>X</span><strong id="target-x">—</strong><small>m</small></div>
-          <div><span>Y</span><strong id="target-y">—</strong><small>m</small></div>
-        </div>
-        <p class="feedback" id="feedback" role="status"></p>
-      </section>
-      <section class="panel telemetry">
-        <h2>机器人状态</h2>
-        <dl>
-          <div><dt>任务</dt><dd id="mission">待命</dd></div>
-          <div><dt>速度</dt><dd id="speed">—</dd></div>
-          <div><dt>位置 XY</dt><dd id="position">—</dd></div>
-          <div><dt>每帧点数</dt><dd id="point-count">—</dd></div>
-        </dl>
-      </section>
-    </aside>
+        </details>
+      </aside>
+    </details>
   </main>
 </body>
 </html>
