@@ -22,9 +22,13 @@
       <div class="map-heading">
         <h2>实时点云</h2>
         <div><span id="frame-label">ODOM</span><span id="cloud-status">等待数据</span></div>
-        <label class="history-toggle" title="在此页面积累扫描点云，取消勾选会暂停积累">
+        <label class="map-toggle" title="在此页面积累扫描点云，取消勾选会暂停积累">
           <input id="keep-history" type="checkbox" autocomplete="off">保留重建历史
           <small id="history-count"></small>
+        </label>
+        <label class="map-toggle" title="显示规划器中被占用的 0.1 米体素，包含避障安全余量">
+          <input id="show-occupancy" type="checkbox" autocomplete="off">规划占据栅格
+          <small id="occupancy-count" role="status"></small>
         </label>
       </div>
       <div class="view-controls" aria-label="地图视图">

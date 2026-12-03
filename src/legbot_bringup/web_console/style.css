@@ -50,10 +50,10 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; pa
 .map-heading h2, .panel h2 { font-size: 1.05rem; margin: 0; }
 .map-heading div { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .map-heading span { color: var(--subtle); font-size: .78rem; background: #132333e8; border: 1px solid var(--border); border-radius: 5px; padding: 4px 7px; }
-.history-toggle { display: flex; align-items: center; gap: 6px; width: fit-content; margin-top: 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; background: #132333e8; font-size: .78rem; pointer-events: auto; cursor: pointer; }
-.history-toggle input { margin: 0; accent-color: var(--accent); cursor: inherit; }
-.history-toggle small { color: var(--subtle); font-size: inherit; }
-.history-toggle small:empty { display: none; }
+.map-toggle { display: flex; align-items: center; gap: 6px; width: fit-content; margin-top: 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; background: #132333e8; font-size: .78rem; pointer-events: auto; cursor: pointer; }
+.map-toggle input { margin: 0; accent-color: var(--accent); cursor: inherit; }
+.map-toggle small { color: var(--subtle); font-size: inherit; }
+.map-toggle small:empty { display: none; }
 .view-controls { position: absolute; top: 19px; right: 19px; display: flex; gap: 3px; }
 .view-controls button {
   border: 1px solid var(--border);

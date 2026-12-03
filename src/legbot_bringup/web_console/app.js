@@ -55,6 +55,9 @@ scene.add(pathLine);
 
 const frames = [];
 const rgbFrames = [];
+const occupancyCellSize = 0.096;
+let occupancyMesh = null;
+let occupancySeq = 0;
 const historyVoxelSize = 0.12;
 const historyLimit = 400000;
 let history = null;
@@ -140,6 +143,7 @@ function draw() {
   }
   for (const layer of frames) layer.visible = !showHistory;
   for (const layer of rgbFrames) layer.visible = !showHistory;
+  if (occupancyMesh) occupancyMesh.visible = connected && ui['show-occupancy'].checked;
   renderer.render(scene, camera);
 }
 
@@ -369,6 +373,7 @@ async function refresh() {
       trimCloudLayers(frames, 0);
       trimCloudLayers(rgbFrames, 0);
       cloudSeq = rgbSeq = 0;
+      clearOccupancy();
       initialFocus = false;
       if (history) {
         scene.remove(history.layer);
@@ -409,6 +414,65 @@ async function refresh() {
     updateState();
     draw();
     setTimeout(refresh, 175);
+  }
+}
+
+function clearOccupancy() {
+  occupancySeq = 0;
+  if (occupancyMesh) occupancyMesh.count = 0;
+  ui['occupancy-count'].textContent = ui['show-occupancy'].checked ? '等待栅格' : '';
+}
+
+function displayOccupancy(buffer, sampled) {
+  const positions = new Float32Array(buffer);
+  const count = positions.length / 3;
+  if (!Number.isInteger(count)) throw new Error('occupancy');
+  if (count && (!occupancyMesh || occupancyMesh.instanceMatrix.count < count)) {
+    if (occupancyMesh) {
+      scene.remove(occupancyMesh);
+      occupancyMesh.geometry.dispose();
+      occupancyMesh.material.dispose();
+      occupancyMesh.dispose();
+    }
+    occupancyMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ color: 0x50b4ff, transparent: true, opacity: 0.32, depthWrite: false }),
+      2 ** Math.ceil(Math.log2(count)));
+    occupancyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    occupancyMesh.frustumCulled = false;
+    scene.add(occupancyMesh);
+  }
+  if (occupancyMesh) {
+    const matrix = new THREE.Matrix4().makeScale(occupancyCellSize, occupancyCellSize, occupancyCellSize);
+    for (let i = 0; i < count; i++) {
+      const j = i * 3;
+      matrix.setPosition(positions[j], positions[j + 2], -positions[j + 1]);
+      occupancyMesh.setMatrixAt(i, matrix);
+    }
+    occupancyMesh.count = count;
+    occupancyMesh.instanceMatrix.needsUpdate = true;
+  }
+  ui['occupancy-count'].textContent = `${count.toLocaleString()} 格${sampled ? '（抽样）' : ''}`;
+}
+
+async function refreshOccupancy() {
+  try {
+    if (!ui['show-occupancy'].checked || !connected) return;
+    const session = state?.session_id;
+    const response = await fetch(`/api/occupancy?after=${occupancySeq}`,
+      { signal: AbortSignal.timeout(2500) });
+    const buffer = response.status === 200 ? await response.arrayBuffer() : null;
+    if (!ui['show-occupancy'].checked || !connected || session !== state?.session_id) return;
+    if (buffer) {
+      displayOccupancy(buffer, response.headers.get('X-Occupancy-Sampled') === '1');
+      occupancySeq = Number(response.headers.get('X-Occupancy-Seq'));
+    } else if (response.headers.get('X-Occupancy-Live') !== '1') {
+      clearOccupancy();
+    }
+  } catch {
+    clearOccupancy();
+  } finally {
+    setTimeout(refreshOccupancy, 400);
   }
 }
 
@@ -563,6 +627,10 @@ ui['keep-history'].addEventListener('change', event => {
   ui['history-count'].hidden = !event.target.checked;
   draw();
 });
+ui['show-occupancy'].addEventListener('change', () => {
+  clearOccupancy();
+  draw();
+});
 window.addEventListener('keydown', event => {
   if (!cameraKeys.has(event.code) || event.altKey || event.ctrlKey || event.metaKey ||
       event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
@@ -577,3 +645,4 @@ window.addEventListener('keyup', event => pressed.delete(event.code));
 window.addEventListener('blur', () => pressed.clear());
 refresh();
 refreshCamera();
+refreshOccupancy();

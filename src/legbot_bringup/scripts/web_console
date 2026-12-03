@@ -17,12 +17,17 @@ from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 import numpy as np
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Image, PointCloud2, PointField
 from std_msgs.msg import Bool
 from visualization_msgs.msg import Marker
+
+OCCUPANCY_TOPIC = '/local_planner/grid_map/occupancy_inflate'
+OCCUPANCY_LIMIT = 24000
+OCCUPANCY_TIMEOUT = 3.0
 
 
 def xyz(point):
@@ -123,6 +128,12 @@ class Console(Node):
         self.rgb_cloud = b''
         self.rgb_sequence = 0
         self.rgb_time = self.last_rgb_attempt = 0.0
+        self.occupancy = b''
+        self.occupancy_sequence = 0
+        self.occupancy_sampled = False
+        self.occupancy_time = self.occupancy_request_time = -math.inf
+        self.last_occupancy_attempt = -math.inf
+        self.occupancy_subscription = None
         self.ground = None
         self.camera = b''
         self.camera_sequence = 0
@@ -152,6 +163,45 @@ class Console(Node):
         self.create_subscription(Bool, '/go2/demo_ready', self.on_ready, latched)
         self.create_subscription(PoseStamped, '/scan/goal', self.on_goal, 10)
         self.create_subscription(PoseStamped, '/scan/goal_stop_ack', self.on_arrival, 10)
+        self.create_timer(0.5, self.update_occupancy_subscription, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
+    def update_occupancy_subscription(self):
+        with self.lock:
+            requested = time.monotonic() - self.occupancy_request_time < 5.0
+        if requested and self.occupancy_subscription is None:
+            qos = QoSProfile(depth=1, reliability=qos_profile_sensor_data.reliability)
+            self.occupancy_subscription = self.create_subscription(
+                PointCloud2, OCCUPANCY_TOPIC, self.on_occupancy, qos)
+        elif not requested and self.occupancy_subscription is not None:
+            self.destroy_subscription(self.occupancy_subscription)
+            self.occupancy_subscription = None
+            with self.lock:
+                self.occupancy = b''
+                self.occupancy_time = -math.inf
+
+    def on_occupancy(self, msg):
+        now = time.monotonic()
+        if msg.header.frame_id != self.frame or now - self.last_occupancy_attempt < 0.35:
+            return
+        self.last_occupancy_attempt = now
+        count = msg.width * msg.height
+        try:
+            cells = pack_cloud(msg, OCCUPANCY_LIMIT) if count else b''
+        except (KeyError, ValueError, TypeError) as exc:
+            self.get_logger().warning(f'Cannot decode planner occupancy: {exc}', throttle_duration_sec=5)
+            return
+        with self.lock:
+            self.occupancy = cells
+            self.occupancy_sampled = count > OCCUPANCY_LIMIT
+            self.occupancy_sequence += 1
+            self.occupancy_time = now
+
+    def occupancy_snapshot(self):
+        with self.lock:
+            now = time.monotonic()
+            self.occupancy_request_time = now
+            live = now - self.occupancy_time < OCCUPANCY_TIMEOUT
+            return self.occupancy, self.occupancy_sequence, self.occupancy_sampled, live
 
     def on_cloud(self, msg):
         now = time.monotonic()
@@ -349,6 +399,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(204, **{'X-Camera-Live': int(live)})
             else:
                 self.reply(200, image, 'image/jpeg', **{'X-Camera-Seq': sequence})
+        elif url.path == '/api/occupancy':
+            cells, sequence, sampled, live = self.server.console.occupancy_snapshot()
+            if not live or url.query == f'after={sequence}':
+                self.reply(204, **{'X-Occupancy-Live': int(live)})
+            else:
+                self.reply(200, cells, 'application/octet-stream',
+                           **{'X-Occupancy-Seq': sequence, 'X-Occupancy-Sampled': int(sampled)})
         elif url.path in self.assets:
             asset = self.assets[url.path]
             self.reply(200, self.server.asset_root.joinpath(asset).read_bytes(),
