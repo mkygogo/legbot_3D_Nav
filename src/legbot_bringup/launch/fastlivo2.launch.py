@@ -1,4 +1,4 @@
-"""Launch the optional FAST-LIVO2 Jazzy overlay for Gazebo."""
+"""Launch the optional FAST-LIVO2 Jazzy overlay."""
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -19,13 +19,15 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('publish_navigation', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('config', default_value=os.path.join(config, 'fastlivo2_sim.yaml')),
+        DeclareLaunchArgument('camera_config', default_value=os.path.join(config, 'fastlivo2_sim_camera.yaml')),
         DeclareLaunchArgument('sensor_frame', default_value='livox_imu_link'),
         DeclareLaunchArgument('lidar_frame', default_value='livox_link'),
+        DeclareLaunchArgument('moving_mount', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('path_topic', default_value='/path'),
         Node(package='fast_livo2', executable='fastlivo_mapping', name='fastlivo_mapping',
              output='screen', on_exit=Shutdown(reason='FAST-LIVO2 stopped'), parameters=[
                  LaunchConfiguration('config'),
-                 os.path.join(config, 'fastlivo2_sim_camera.yaml'),
+                 LaunchConfiguration('camera_config'),
                  {'common.img_en': ParameterValue(vision, value_type=bool), 'use_sim_time': use_sim_time},
              ], remappings=[
                  ('/aft_mapped_to_init', '/fast_livo/odometry_sensor'),
@@ -36,7 +38,9 @@ def generate_launch_description():
              condition=IfCondition(LaunchConfiguration('publish_navigation')),
              parameters=[{'use_sim_time': use_sim_time,
                           'sensor_frame': LaunchConfiguration('sensor_frame'),
-                          'lidar_frame': LaunchConfiguration('lidar_frame')}], remappings=[
+                          'lidar_frame': LaunchConfiguration('lidar_frame'),
+                          'moving_mount': ParameterValue(LaunchConfiguration('moving_mount'),
+                                                         value_type=bool)}], remappings=[
                  ('input', '/fast_livo/odometry_sensor'),
                  ('output', '/fast_lio/odometry_base'),
                  ('lidar_output', '/fast_lio/odometry_lidar'),

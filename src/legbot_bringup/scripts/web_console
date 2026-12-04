@@ -41,6 +41,7 @@ MANUAL_COMMANDS = {
     'turn-right': (0.0, 0.0, -0.28),
     'stop': (0.0, 0.0, 0.0),
 }
+MANUAL_SPEED_RANGE = (75, 125)
 
 
 def xyz(point):
@@ -427,7 +428,7 @@ class Console(Node):
         return (self.manual_commands is not None and self.manual_commands.get_subscription_count() > 0
                 and self.mission in ('idle', 'arrived') and self.is_ready(now))
 
-    def send_drive(self, direction):
+    def send_drive(self, direction, speed_percent=100):
         with self.lock:
             now = time.monotonic()
             if direction == 'stop':
@@ -438,7 +439,9 @@ class Console(Node):
             if not self.can_drive(now):
                 return False
             msg = Twist()
-            msg.linear.x, msg.linear.y, msg.angular.z = MANUAL_COMMANDS[direction]
+            scale = speed_percent / 100
+            msg.linear.x, msg.linear.y, msg.angular.z = (
+                speed * scale for speed in MANUAL_COMMANDS[direction])
             self.manual_commands.publish(msg)
             self.manual_until = now + 0.4
             return True
@@ -479,6 +482,7 @@ class Console(Node):
                 'head_enabled': self.head_enabled, 'head': self.head,
                 'head_available': self.can_control_head(now),
                 'manual_enabled': self.manual_commands is not None, 'manual_available': self.can_drive(now),
+                'manual_speed_range': MANUAL_SPEED_RANGE if self.manual_commands is not None else None,
                 'pose': self.pose, 'ready': self.is_ready(now),
                 'motion': self.motion_snapshot(now, mission),
                 'cloud_live': now - self.cloud_time < 3,
@@ -606,6 +610,11 @@ class Handler(BaseHTTPRequestHandler):
                 direction = data['direction']
                 if not isinstance(direction, str) or direction not in MANUAL_COMMANDS:
                     raise ValueError
+                speed_percent = data.get('speed_percent', 100)
+                if direction != 'stop' and (type(speed_percent) is not int or
+                                            not MANUAL_SPEED_RANGE[0] <= speed_percent <= MANUAL_SPEED_RANGE[1]):
+                    self.json(400, {'error': '手动速度超出允许范围'})
+                    return
             else:
                 first, second = (data['yaw'], data['pitch']) if head_request else (data['x'], data['y'])
                 if not all(type(v) in (float, int) and math.isfinite(v) and abs(v) < 10000
@@ -616,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json(400, {'error': error[self.path]})
             return
         if drive_request:
-            if self.server.console.send_drive(direction):
+            if self.server.console.send_drive(direction, speed_percent):
                 self.json(202, {'accepted': True})
             else:
                 self.json(409, {'error': '请等机器人就绪或当前导航结束'})

@@ -1,0 +1,146 @@
+--- a/include/LIVMapper.h
++++ b/include/LIVMapper.h
+@@ -118,6 +118,7 @@
+   bool inverse_composition_en = false;
+   bool raycast_en = false;
+   bool lidar_en = true;
++  bool legbot_mid360_sim = false;
+   bool is_first_frame = false;
+   int grid_size, patch_size, grid_n_width, grid_n_height, patch_pyrimid_level;
+   double outlier_threshold;
+--- a/include/preprocess.h
++++ b/include/preprocess.h
+@@ -168,5 +168,6 @@
+   double blind, blind_sqr;
+   bool feature_enabled, given_offset_time, lidar_inverted;
++  bool preserve_livox_point_time = false;
+   std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>> pub_full;
+   std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>> pub_surf;
+   std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>> pub_corn;
+--- a/include/IMU_Processing.h
++++ b/include/IMU_Processing.h
+@@ -47,6 +47,8 @@
+   void Process2(LidarMeasureGroup &lidar_meas, StatesGroup &stat, PointCloudXYZI::Ptr cur_pcl_un_);
+   void UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_inout, PointCloudXYZI &pcl_out);
+
++  const V3D &lastAngularVelocity() const { return angvel_last; }
++
+   ofstream fout_imu;
+   double IMU_mean_acc_norm;
+   V3D unbiased_gyr;
+--- a/src/preprocess.cpp
++++ b/src/preprocess.cpp
+@@ -184,9 +184,9 @@
+         pl_full[i].curvature = msg->points[i].offset_time /
+                                float(1000000);  // use curvature as time of each laser points
+
+-        if (i == 0)
++        if (!preserve_livox_point_time && i == 0)
+           pl_full[i].curvature = fabs(pl_full[i].curvature) < 1.0 ? pl_full[i].curvature : 0.0;
+-        else {
++        else if (!preserve_livox_point_time) {
+           // if(fabs(pl_full[i].curvature - pl_full[i - 1].curvature) > 1.0) ROS_ERROR("time jump: %f", fabs(pl_full[i].curvature - pl_full[i - 1].curvature));
+           pl_full[i].curvature = fabs(pl_full[i].curvature - pl_full[i - 1].curvature) < 1.0
+                                    ? pl_full[i].curvature
+--- a/src/LIVMapper.cpp
++++ b/src/LIVMapper.cpp
+@@ -68,6 +68,7 @@
+   node->declare_parameter<bool>("common.ros_driver_bug_fix", false);
+   node->declare_parameter<bool>("common.img_en", true);
+   node->declare_parameter<bool>("common.lidar_en", true);
++  node->declare_parameter<bool>("common.legbot_mid360_sim", false);
+   node->declare_parameter<std::string>("common.img_topic", "/left_camera/image");
+
+   // Camera intrinsics — declared here so --params-file values are loaded
+@@ -155,6 +156,8 @@
+   node->get_parameter("common.ros_driver_bug_fix", ros_driver_fix_en);
+   node->get_parameter("common.img_en", img_en);
+   node->get_parameter("common.lidar_en", lidar_en);
++  node->get_parameter("common.legbot_mid360_sim", legbot_mid360_sim);
++  p_pre->preserve_livox_point_time = legbot_mid360_sim;
+   node->get_parameter("common.img_topic", img_topic);
+
+   node->get_parameter("vio.normal_en", normal_en);
+@@ -312,7 +315,7 @@
+ void LIVMapper::initializeSubscribersAndPublishers(
+   rclcpp::Node::SharedPtr & node, image_transport::ImageTransport & it)
+ {
+-  const auto input_qos = p_pre->lidar_type == GAZEBO_XYZI
++  const auto input_qos = legbot_mid360_sim || p_pre->lidar_type == GAZEBO_XYZI
+     ? rclcpp::QoS(rclcpp::SensorDataQoS().keep_last(100)) : rclcpp::QoS(200000);
+   if (p_pre->lidar_type == AVIA) {
+     sub_pcl = this->node->create_subscription<livox_ros_driver2::msg::CustomMsg>(
+@@ -328,7 +331,7 @@
+
+   pubLaserCloudFullRes =
+     node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 100);
+-  if (p_pre->lidar_type == GAZEBO_XYZI && slam_mode_ == LIVO) {
++  if ((legbot_mid360_sim || p_pre->lidar_type == GAZEBO_XYZI) && slam_mode_ == LIVO) {
+     pubGazeboCloudRGB = node->create_publisher<sensor_msgs::msg::PointCloud2>(
+       "/fast_livo2/cloud_rgb", rclcpp::SensorDataQoS());
+   }
+@@ -1402,8 +1405,8 @@
+   VIOManagerPtr vio_manager)
+ {
+   if (pcl_w_wait_pub->empty()) return;
+-  const bool gazebo = p_pre->lidar_type == GAZEBO_XYZI;
+-  if (gazebo && LidarMeasures.lio_vio_flg != VIO) {
++  const bool legbot_sim = legbot_mid360_sim || p_pre->lidar_type == GAZEBO_XYZI;
++  if (legbot_sim && LidarMeasures.lio_vio_flg != VIO) {
+     sensor_msgs::msg::PointCloud2 cloud;
+     pcl::toROSMsg(*pcl_w_wait_pub, cloud);
+     cloud.header.frame_id = "odom";
+@@ -1418,7 +1421,7 @@
+   pub_num++;
+
+   if (LidarMeasures.lio_vio_flg == VIO) {
+-    if (gazebo) {
++    if (legbot_sim) {
+       // Project the latest scan using this visual update. Keep the navigation cloud separate.
+       if (!vio_manager->new_frame_ || vio_manager->img_rgb.empty()) return;
+       *pcl_wait_pub = *pcl_w_wait_pub;
+@@ -1459,7 +1462,7 @@
+     }
+   }
+
+-  if (gazebo) {
++  if (legbot_sim) {
+     pcl_wait_pub->clear();
+     if (!laserCloudWorldRGB->empty()) {
+       sensor_msgs::msg::PointCloud2 cloud;
+@@ -1635,9 +1638,9 @@
+   odomAftMapped.child_frame_id = "aft_mapped";
+   odomAftMapped.header.stamp = this->node->now();  //.ros::Time()fromSec(last_timestamp_lidar);
+   set_posestamp(odomAftMapped.pose.pose);
+-  if (p_pre->lidar_type == GAZEBO_XYZI) {
++  if (legbot_mid360_sim || p_pre->lidar_type == GAZEBO_XYZI) {
+     odomAftMapped.header.frame_id = "odom";
+-    odomAftMapped.child_frame_id = "livox_imu_link";
++    odomAftMapped.child_frame_id = legbot_mid360_sim ? "rp1_lidar_imu" : "livox_imu_link";
+     odomAftMapped.header.stamp = rclcpp::Time(
+       static_cast<int64_t>(std::llround(LidarMeasures.last_lio_update_time * 1e9)),
+       node->get_clock()->get_clock_type());
+@@ -1645,7 +1648,13 @@
+     odomAftMapped.twist.twist.linear.x = body_velocity.x();
+     odomAftMapped.twist.twist.linear.y = body_velocity.y();
+     odomAftMapped.twist.twist.linear.z = body_velocity.z();
+-    // Legbot's odometry adapter publishes odom -> base using the robot URDF.
++    if (legbot_mid360_sim) {
++      const auto & angular = p_imu->lastAngularVelocity();
++      odomAftMapped.twist.twist.angular.x = angular.x();
++      odomAftMapped.twist.twist.angular.y = angular.y();
++      odomAftMapped.twist.twist.angular.z = angular.z();
++    }
++    // Legbot's odometry adapter publishes odom -> base using the robot model.
+     pubOdomAftMapped->publish(odomAftMapped);
+     return;
+   }
+@@ -1687,7 +1696,7 @@
+   set_posestamp(msg_body_pose.pose);
+   msg_body_pose.header.stamp = this->node->now();
+   msg_body_pose.header.frame_id = "camera_init";
+-  if (p_pre->lidar_type == GAZEBO_XYZI) {
++  if (legbot_mid360_sim || p_pre->lidar_type == GAZEBO_XYZI) {
+     path.header.stamp = msg_body_pose.header.stamp;
+     path.header.frame_id = msg_body_pose.header.frame_id = "odom";
+     constexpr size_t max_path_poses = 2000;

@@ -21,7 +21,8 @@ from std_msgs.msg import Bool
 from mujoco_sensors import SENSOR_SITE_GROUP, MujocoSensors, add_sensors, sim_stamp
 from navigation import (
     CAMERA_FRAME, CAMERA_TOPIC, COMMAND_TOPIC, FALLEN_TOPIC, HEAD_AVAILABLE_TOPIC, HEAD_BODY,
-    HEAD_CAMERA_POSITION, HEAD_COMMAND_TOPIC, HEAD_JOINTS, MANUAL_COMMAND_TOPIC, READY_TOPIC, TRUTH_TOPIC,
+    HEAD_CAMERA_FOVY, HEAD_CAMERA_HEIGHT, HEAD_CAMERA_POSITION, HEAD_CAMERA_WIDTH,
+    HEAD_COMMAND_TOPIC, HEAD_JOINTS, MANUAL_COMMAND_TOPIC, READY_TOPIC, TRUTH_TOPIC,
 )
 
 from velocity_policy import VelocityPolicy
@@ -31,8 +32,6 @@ CONTROL_DT = 0.02
 COMMAND_TIMEOUT = 0.5
 MANUAL_TIMEOUT = 0.4
 MANUAL_STEP = np.array([0.65, 0.60, 0.55]) * CONTROL_DT
-CAMERA_WIDTH = 480
-CAMERA_HEIGHT = 270
 
 
 def load_model(path, scene=None, localize=False, gui=False, mid360=False, camera=False):
@@ -64,7 +63,7 @@ def load_model(path, scene=None, localize=False, gui=False, mid360=False, camera
         add_sensors(root, world, mid360)
     if camera:
         head = world.find(f".//body[@name='{HEAD_BODY}']")
-        ET.SubElement(head, 'camera', name=CAMERA_FRAME, fovy='55',
+        ET.SubElement(head, 'camera', name=CAMERA_FRAME, fovy=str(HEAD_CAMERA_FOVY),
                       pos=' '.join(map(str, HEAD_CAMERA_POSITION)), xyaxes='0 -1 0 0 0 1')
     root.find('option').set('timestep', str(PHYSICS_DT))
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding='unicode'))
@@ -272,8 +271,8 @@ class Rp1Simulation(Node):
             return
         renderer.update_scene(self.data, camera=CAMERA_FRAME, scene_option=options)
         rgb = renderer.render()
-        msg = Image(height=CAMERA_HEIGHT, width=CAMERA_WIDTH, encoding='rgb8',
-                    step=CAMERA_WIDTH * 3, data=rgb.tobytes())
+        msg = Image(height=HEAD_CAMERA_HEIGHT, width=HEAD_CAMERA_WIDTH, encoding='rgb8',
+                    step=HEAD_CAMERA_WIDTH * 3, data=rgb.tobytes())
         msg.header.frame_id = CAMERA_FRAME
         msg.header.stamp = sim_stamp(self.data.time)
         self.camera_pub.publish(msg)
@@ -314,7 +313,7 @@ def main():
                              args.mid360_table, args.camera)
         with open_viewer(node) if args.gui else nullcontext() as window:
             if args.camera:
-                renderer = mujoco.Renderer(node.model, height=CAMERA_HEIGHT, width=CAMERA_WIDTH)
+                renderer = mujoco.Renderer(node.model, height=HEAD_CAMERA_HEIGHT, width=HEAD_CAMERA_WIDTH)
                 options = mujoco.MjvOption()
                 options.geomgroup[3] = 0
                 options.sitegroup[SENSOR_SITE_GROUP] = 0

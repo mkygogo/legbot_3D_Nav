@@ -55,12 +55,16 @@ apply_patch_once() {
     fi
 }
 rgb_patch="$workspace/tools/fastlivo2/gazebo-rgb.patch"
+mid360_patch="$workspace/tools/fastlivo2/rp1-mid360.patch"
 # The RGB patch extends the existing Gazebo publication, including on upgrades.
-if ! git -C "$source" apply --reverse --check "$rgb_patch" 2>/dev/null; then
-    apply_patch_once "$source" "$workspace/tools/fastlivo2/gazebo-xyzi.patch"
-    git -C "$source" apply "$rgb_patch"
+if ! git -C "$source" apply --reverse --check "$mid360_patch" 2>/dev/null; then
+    if ! git -C "$source" apply --reverse --check "$rgb_patch" 2>/dev/null; then
+        apply_patch_once "$source" "$workspace/tools/fastlivo2/gazebo-xyzi.patch"
+        git -C "$source" apply "$rgb_patch"
+    fi
+    apply_patch_once "$source" "$workspace/tools/fastlivo2/gazebo-limits.patch"
+    git -C "$source" apply "$mid360_patch"
 fi
-apply_patch_once "$source" "$workspace/tools/fastlivo2/gazebo-limits.patch"
 apply_patch_once "$directory/vikit" "$workspace/tools/fastlivo2/vikit-jazzy.patch"
 
 docker run --rm -i --user "$(id -u):$(id -g)" \
@@ -79,3 +83,4 @@ colcon build --executor sequential --base-paths /livo/vikit/vikit_common /livo/v
     --cmake-args -Dvikit_common_DIR=/livo/build/vikit_common -DBUILD_TESTING=OFF \
     -DPython3_EXECUTABLE=/usr/bin/python3 -DENABLE_PERFRAME_TIMING=ON
 CONTAINER
+touch "$directory/install/.legbot-rp1-mid360"

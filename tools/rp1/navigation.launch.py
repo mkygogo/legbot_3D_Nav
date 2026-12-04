@@ -1,6 +1,7 @@
 """Run RP1 with SLAM, optional SCAN navigation, and the Web console."""
 
 from pathlib import Path
+import math
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -11,11 +12,14 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node, ROSTimer, SetUseSimTime
 import yaml
+import numpy as np
 
 from navigation import (
     CAMERA_FRAME, CAMERA_POSITION, CAMERA_TOPIC, COMMAND_TOPIC, IMU_FRAME, IMU_TOPIC,
-    LIDAR_FRAME, MANUAL_COMMAND_TOPIC, MID360_LIDAR_IN_IMU, MID360_LIDAR_QUAT,
-    MID360_LIDAR_ROTATION, POINT_TOPIC, READY_TOPIC, SENSOR_POSITION,
+    HEAD_CAMERA_FOVY, HEAD_CAMERA_HEIGHT, HEAD_CAMERA_POSITION, HEAD_CAMERA_WIDTH,
+    HEAD_TO_CAMERA_OPTICAL, LIDAR_FRAME, MANUAL_COMMAND_TOPIC, MID360_IMU_POSITION,
+    MID360_LIDAR_IN_IMU, MID360_LIDAR_QUAT, MID360_LIDAR_ROTATION, MID360_MOUNT_POSITION,
+    POINT_TOPIC, READY_TOPIC, SENSOR_POSITION,
 )
 
 
@@ -26,15 +30,23 @@ def localization(bringup, output, slam, mid360=False):
     parameters = config['/**']['ros__parameters']
     parameters['common'].update(lid_topic=POINT_TOPIC, imu_topic=IMU_TOPIC)
     if livo:
-        dx, dy, dz = (camera - sensor for camera, sensor in zip(CAMERA_POSITION, SENSOR_POSITION))
-        # Rcl maps the LiDAR's forward/left/up axes to optical right/down/forward.
         parameters['common']['img_topic'] = CAMERA_TOPIC
-        parameters['extrin_calib'].update(extrinsic_T=[0.0, 0.0, 0.0], Pcl=[dy, dz, -dx])
-        # Gazebo stamps both snapshots on the same tick. FAST-LIVO2 uses a
-        # strict interval end, so include the matching LiDAR scan in this image's update.
-        parameters['time_offset']['img_time_offset'] = 0.001
-        # Gazebo IMU has no injected bias or noise. Retain the stationary
-        # calibration instead of fitting new bias and gravity during foot strikes.
+        if mid360:
+            optical_from_head = np.array(HEAD_TO_CAMERA_OPTICAL)
+            lidar_to_head = np.array(MID360_LIDAR_ROTATION).reshape(3, 3)
+            lidar_in_camera = optical_from_head @ (np.array(MID360_MOUNT_POSITION) - HEAD_CAMERA_POSITION)
+            parameters['common']['legbot_mid360_sim'] = True
+            parameters['extrin_calib'].update(
+                extrinsic_T=list(MID360_LIDAR_IN_IMU),
+                extrinsic_R=list(MID360_LIDAR_ROTATION),
+                Rcl=(optical_from_head @ lidar_to_head).ravel().tolist(), Pcl=lidar_in_camera.tolist())
+            parameters['preprocess'].update(lidar_type=1, scan_line=4)
+        else:
+            dx, dy, dz = (camera - sensor for camera, sensor in zip(CAMERA_POSITION, SENSOR_POSITION))
+            parameters['extrin_calib'].update(extrinsic_T=[0.0, 0.0, 0.0], Pcl=[dy, dz, -dx])
+            # Include the same-tick Gazebo snapshot in the image's strict interval.
+            parameters['time_offset']['img_time_offset'] = 0.001
+        # Retain the stationary calibration during simulated foot strikes.
         parameters['imu'].update(ba_bg_est_en=False, gravity_est_en=False)
     else:
         parameters['common']['body_frame'] = IMU_FRAME
@@ -50,7 +62,16 @@ def localization(bringup, output, slam, mid360=False):
                  'sensor_frame': IMU_FRAME, 'lidar_frame': LIDAR_FRAME}
     if livo:
         arguments['path_topic'] = '/fast_lio/path'
-    elif mid360:
+        if mid360:
+            camera_config = yaml.safe_load((bringup / 'config/fastlivo2_sim_camera.yaml').read_text())
+            focal = HEAD_CAMERA_HEIGHT / (2 * math.tan(math.radians(HEAD_CAMERA_FOVY / 2)))
+            camera_config['/**']['ros__parameters'].update(
+                cam_width=HEAD_CAMERA_WIDTH, cam_height=HEAD_CAMERA_HEIGHT, cam_fx=focal, cam_fy=focal,
+                cam_cx=HEAD_CAMERA_WIDTH / 2, cam_cy=HEAD_CAMERA_HEIGHT / 2)
+            camera_path = output / 'fastlivo2_camera.yaml'
+            camera_path.write_text(yaml.safe_dump(camera_config))
+            arguments['camera_config'] = str(camera_path)
+    if mid360:
         arguments['moving_mount'] = 'true'
     return IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(bringup / f'launch/{name}.launch.py')),
@@ -70,8 +91,8 @@ def setup(context):
     flat_navigation = mujoco and scene in ('cylinders', 'room')
     scan = scan or web
     livo_camera = slam == 'fast-livo2-livo'
-    if mujoco and livo_camera:
-        raise ValueError('The MuJoCo navigation backend requires FAST-LIO')
+    if mujoco and livo_camera and not mid360:
+        raise ValueError('RP1 MuJoCo FAST-LIVO2 requires the MID-360 sensor model')
     if mid360 and not mujoco:
         raise ValueError('The MID-360 sensor model requires the MuJoCo backend')
     max_speed = LaunchConfiguration('mujoco_max_speed').perform(context) if mujoco else '0.35'
@@ -83,7 +104,7 @@ def setup(context):
                      '/rp1', '--localize', '--scene', f'/demo/scenes/{scene}.xml']
         if mid360:
             simulator.extend(['--mid360-table', '/mujoco/mid360.npy'])
-        if web:
+        if web or livo_camera:
             simulator.append('--camera')
     if gui:
         simulator.append('--gui')
@@ -92,7 +113,7 @@ def setup(context):
         POINT_TOPIC + '@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked',
         IMU_TOPIC + '@sensor_msgs/msg/Imu[gz.msgs.IMU',
     ]
-    if livo_camera:
+    if livo_camera and not mujoco:
         simulator.append('--camera')
         bridge_arguments.append(CAMERA_TOPIC + '@sensor_msgs/msg/Image[gz.msgs.Image')
     lidar_transform = []
@@ -120,10 +141,12 @@ def setup(context):
     else:
         actions.append(mapping)
     if livo_camera:
-        cx, cy, cz = map(str, CAMERA_POSITION)
+        camera_position = (np.array(HEAD_CAMERA_POSITION) - MID360_IMU_POSITION if mid360
+                           else CAMERA_POSITION)
+        cx, cy, cz = map(str, camera_position)
         actions.append(Node(package='tf2_ros', executable='static_transform_publisher', arguments=[
             '--x', cx, '--y', cy, '--z', cz, '--roll', '-1.57079632679', '--yaw', '-1.57079632679',
-            '--frame-id', 'base', '--child-frame-id', CAMERA_FRAME]))
+            '--frame-id', IMU_FRAME if mid360 else 'base', '--child-frame-id', CAMERA_FRAME]))
     if scan:
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(bringup / 'launch/scan.launch.py')),

@@ -532,10 +532,26 @@ async function refreshOccupancy() {
 function updateDriveControls() {
   const available = state.manual_available;
   ui['drive-panel'].hidden = !state.manual_enabled;
+  const range = state.manual_speed_range;
+  const slider = ui['drive-speed'];
+  ui['drive-speed-control'].hidden = !range;
+  if (range && (slider.min !== String(range[0]) || slider.max !== String(range[1]))) {
+    slider.min = range[0];
+    slider.max = range[1];
+    updateDriveSpeed();
+  }
   ui['drive-controls'].title = available ? '' : '请等机器人就绪或当前导航结束';
   for (const button of driveButtons) button.disabled = !available;
   if (!available) stopDrive();
 }
+
+function updateDriveSpeed() {
+  const slider = ui['drive-speed'];
+  const value = `${slider.value}%`;
+  ui['drive-speed-value'].value = value;
+  slider.setAttribute('aria-valuetext', value);
+}
+ui['drive-speed'].addEventListener('input', updateDriveSpeed);
 
 function startDrive(button, input) {
   if (driveInput || !state?.manual_available) return;
@@ -559,9 +575,11 @@ async function sendDrive() {
   driveStop = false;
   driveSending = true;
   try {
+    const command = { direction: input?.button.dataset.drive ?? 'stop' };
+    if (input && state?.manual_speed_range) command.speed_percent = ui['drive-speed'].valueAsNumber;
     const response = await fetch('/api/drive', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ direction: input?.button.dataset.drive ?? 'stop' }),
+      body: JSON.stringify(command),
       keepalive: !input, signal: AbortSignal.timeout(350),
     });
     if (!response.ok) throw new Error((await response.json()).error);

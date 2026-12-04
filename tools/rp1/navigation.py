@@ -19,6 +19,11 @@ SENSOR_POSITION = (0.27, 0.0, 0.53)
 HEAD_BODY = 'head_pitch_link'
 MID360_MOUNT_POSITION = (0.0, 0.0, 0.135)
 HEAD_CAMERA_POSITION = (0.079, 0.002, 0.067)
+HEAD_CAMERA_FOVY = 55.0
+HEAD_CAMERA_WIDTH = 480
+HEAD_CAMERA_HEIGHT = 270
+# OpenGL's camera axes in the head are -Y and +Z. Optical Y points down.
+HEAD_TO_CAMERA_OPTICAL = ((0., -1., 0.), (0., 0., -1.), (1., 0., 0.))
 HEAD_JOINTS = ('head_yaw_joint', 'head_pitch_joint')
 HEAD_COMMAND_TOPIC = '/rp1/head_command'
 HEAD_AVAILABLE_TOPIC = '/rp1/head_available'

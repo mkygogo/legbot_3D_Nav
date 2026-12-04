@@ -7,7 +7,8 @@ assets="${LEGBOT_RP1_ASSETS:-$workspace/.deps/rp1-partymimic}"
 cache="$workspace/.deps/rp1-mujoco"
 container="${LEGBOT_RP1_MUJOCO_CONTAINER:-legbot-rp1-mujoco}"
 scene=
-lidar=ideal
+lidar=
+slam=fast-lio
 localize=false
 scan=false
 web=false
@@ -17,7 +18,7 @@ cpus=
 max_speed=
 bind=
 port=
-usage() { echo "Usage: $0 [--terrain | --cylinders | --room] [--gui [--gpu]] [--cpus N] [--fast-lio | --scan | --web [--bind IPv4] [--port PORT]] [--lidar ideal|mid360] [--max-speed MPS]"; }
+usage() { echo "Usage: $0 [--terrain | --cylinders | --room] [--gui [--gpu]] [--cpus N] [--fast-lio | --scan | --web [--bind IPv4] [--port PORT]] [--slam fast-lio|fast-livo2-livo] [--lidar ideal|mid360] [--max-speed MPS]"; }
 while (( $# )); do
     case "$1" in
         --terrain|--cylinders|--room)
@@ -29,13 +30,14 @@ while (( $# )); do
         --web) localize=true; scan=true; web=true ;;
         --gui) gui=true ;;
         --gpu) gpu=true ;;
-        --bind|--port|--cpus|--lidar|--max-speed)
+        --bind|--port|--cpus|--lidar|--max-speed|--slam)
             if (( $# < 2 )) || [[ -z "$2" ]]; then usage >&2; exit 2; fi
             case "$1" in
                 --bind) bind="$2" ;;
                 --port) port="$2" ;;
                 --cpus) cpus="$2" ;;
                 --lidar) lidar="$2" ;;
+                --slam) slam="$2" ;;
                 --max-speed) max_speed="$2" ;;
             esac
             shift ;;
@@ -44,6 +46,19 @@ while (( $# )); do
     esac
     shift
 done
+
+case "$slam" in
+    fast-lio) lidar="${lidar:-ideal}" ;;
+    fast-livo2-livo)
+        localize=true
+        lidar="${lidar:-mid360}"
+        if [[ "$lidar" != mid360 ]]; then
+            echo 'RP1 MuJoCo FAST-LIVO2 requires --lidar mid360.' >&2
+            exit 2
+        fi
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
 
 if [[ -n "$max_speed" && "$scan" != true ]]; then
     echo '--max-speed requires --scan or --web.' >&2
@@ -75,7 +90,7 @@ fi
 
 gpu_options=(-e NVIDIA_VISIBLE_DEVICES=void)
 graphics=(-e MUJOCO_GL=disable)
-if [[ "$web" == true && "$gui" != true ]]; then
+if [[ ( "$web" == true || "$slam" == fast-livo2-livo ) && "$gui" != true ]]; then
     graphics=(-e MUJOCO_GL=egl -e LIBGL_ALWAYS_SOFTWARE=1 -e LP_NUM_THREADS=1)
 fi
 if [[ "$gui" == true ]]; then
@@ -131,6 +146,15 @@ if [[ "$localize" == true ]]; then
     output="$(mktemp -d "$workspace/log/rp1-mujoco.XXXXXXXX")"
     mounts=(-v "$workspace":/workspace/legbot:ro -v "$output":/logs -e ROS_LOG_DIR=/logs)
     echo "RP1 MuJoCo logs: $output"
+fi
+if [[ "$slam" == fast-livo2-livo ]]; then
+    livo="${LEGBOT_LIVO2_DIR:-$workspace/.deps/fast_livo2}"
+    if [[ ! -f "$livo/install/.legbot-rp1-mid360" ||
+          ! -x "$livo/install/fast_livo2/lib/fast_livo2/fastlivo_mapping" ]]; then
+        echo 'Build the FAST-LIVO2 MID-360 overlay with tools/fastlivo2/build.sh first.' >&2
+        exit 1
+    fi
+    mounts+=(-v "$(realpath "$livo")":/livo:ro)
 fi
 if [[ ! -s "$assets/rp1_mlp.yaml" || ! -d "$assets/python/onnxruntime" ]]; then
     echo 'Prepare the RP1 assets using tools/rp1/prepare.sh PARTY_MIMIC_CHECKOUT first.' >&2
@@ -192,11 +216,14 @@ docker run --rm --init --name "$container" "${network[@]}" --cpus "$cpus" --cpu-
         export PYTHONPATH="/demo:/mujoco/python:/rp1/python:${PYTHONPATH:-}"
         if [[ "$1" == true ]]; then
             source /workspace/legbot/install/local_setup.bash
+            if [[ "$8" == fast-livo2-livo ]]; then
+                source /livo/install/local_setup.bash
+            fi
             exec ros2 launch /demo/navigation.launch.py backend:=mujoco scan:="$2" web:="$3" gui:="$4" \
-                mujoco_scene:="${5:-terrain}" lidar:="$6" mujoco_max_speed:="${7:-0.35}"
+                mujoco_scene:="${5:-terrain}" lidar:="$6" mujoco_max_speed:="${7:-0.35}" slam:="$8"
         fi
         sim_args=()
         if [[ "$4" == true ]]; then sim_args+=(--gui); fi
         if [[ -n "$5" ]]; then sim_args+=(--scene "/demo/scenes/$5.xml"); fi
         exec python3 /demo/mujoco_sim.py /rp1-description/mjcf/robot_24dof.xml /rp1 "${sim_args[@]}"
-    ' rp1 "$localize" "$scan" "$web" "$gui" "$scene" "$lidar" "$max_speed"
+    ' rp1 "$localize" "$scan" "$web" "$gui" "$scene" "$lidar" "$max_speed" "$slam"

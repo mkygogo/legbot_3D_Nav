@@ -94,6 +94,9 @@ main:has(> .sidebar:not([open])) { grid-template-columns: minmax(0, 1fr) 110px; 
   font-weight: 700;
   pointer-events: none;
 }
+.drive-speed { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; color: var(--subtle); font-size: .84rem; }
+.drive-speed output { color: var(--accent); font-variant-numeric: tabular-nums; }
+.drive-speed input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--accent); }
 .drive-controls { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
 .drive-controls button {
   min-height: 34px;

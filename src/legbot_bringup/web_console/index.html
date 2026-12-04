@@ -86,6 +86,11 @@
         </details>
         <details id="drive-panel" class="panel" open hidden>
           <summary>方向控制</summary>
+          <div id="drive-speed-control" class="panel-body drive-speed" hidden>
+            <label for="drive-speed">手动速度</label>
+            <output id="drive-speed-value" for="drive-speed">100%</output>
+            <input id="drive-speed" type="range" value="100" step="5" aria-valuetext="100%">
+          </div>
           <div id="drive-controls" class="drive-controls panel-body" role="group" aria-label="按住控制机器人移动">
             <button type="button" data-drive="turn-left" aria-label="左转" title="按住左转">↶</button>
             <button type="button" data-drive="left" aria-label="左移" title="按住左移">←</button>
