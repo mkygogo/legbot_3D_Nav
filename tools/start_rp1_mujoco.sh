@@ -153,7 +153,7 @@ if [[ "$lidar" == mid360 ]]; then
 fi
 description="${LEGBOT_RP1_DESCRIPTION:-}"
 if [[ -z "$description" ]]; then
-    revision=3af24ce81b96e986401ba0b42e4e3bd3769c80eb
+    revision=4e5f2279d3c0eaa67b0c55d1a1c541644252f35f
     description="$cache/jr_rp1_urdf/$revision"
     if [[ ! -s "$description/mjcf/robot_24dof.xml" ]]; then
         (
