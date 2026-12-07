@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Start the RP1 Isaac Sim warehouse and the ROS 2 browser navigation stack.
+set -euo pipefail
+
+workspace="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+bind=127.0.0.1
+port=18780
+navigation_domain="${RP1_ISAAC_ROS_DOMAIN_ID:-96}"
+isaac="${ISAAC_SIM_PATH:-$HOME/unitree/shenlan_rl/isaacsim}"
+description="${LEGBOT_RP1_DESCRIPTION:-$HOME/roboparty/jr_rp1_urdf}"
+image="${LEGBOT_IMAGE:-legbot-jazzy-local:gui}"
+sim_options=()
+usage() {
+    echo "Usage: $0 [--bind IPv4] [--port PORT] [--headless]"
+    echo "Environment: ISAAC_SIM_PATH, LEGBOT_RP1_DESCRIPTION, LEGBOT_IMAGE, RP1_ISAAC_ROS_DOMAIN_ID"
+}
+while (( $# )); do
+    case "$1" in
+        --bind|--port)
+            if (( $# < 2 )); then usage >&2; exit 2; fi
+            if [[ "$1" == --bind ]]; then bind="$2"; else port="$2"; fi
+            shift ;;
+        --headless) sim_options+=(--headless) ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+if [[ ! "$bind" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+    echo 'Provide an IPv4 address and a port from 1 to 65535.' >&2
+    exit 2
+fi
+if [[ ! "$navigation_domain" =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( navigation_domain > 232 )); then
+    echo 'RP1_ISAAC_ROS_DOMAIN_ID must be an integer from 0 to 232.' >&2
+    exit 2
+fi
+if [[ ! -x "$isaac/python.sh" || ! -s "$description/urdf/rp1_24dof.urdf" ]]; then
+    echo 'Set ISAAC_SIM_PATH and LEGBOT_RP1_DESCRIPTION to the Isaac Sim 5.1 and RP1 URDF directories.' >&2
+    exit 1
+fi
+if [[ ! -x "$workspace/install/fast_lio/lib/fast_lio/fastlio_mapping" ||
+      ! -x "$workspace/install/scan_planner/lib/scan_planner/scan_planner_node" ]]; then
+    echo 'Build the Legbot Jazzy navigation workspace first.' >&2
+    exit 1
+fi
+if (( ${#sim_options[@]} == 0 )); then
+    if [[ -z "${DISPLAY:-}" && -S /tmp/.X11-unix/X0 ]]; then export DISPLAY=:0; fi
+    if [[ -z "${DISPLAY:-}" ]]; then
+        echo 'Launch from the Isaac workstation desktop to open its simulation window.' >&2
+        exit 1
+    fi
+fi
+
+mkdir -p "$workspace/log"
+exec {launch_lock}>"$workspace/log/rp1-isaac-web-domain-$navigation_domain.lock"
+if ! flock -n "$launch_lock"; then
+    echo "RP1 Isaac Web is already running on ROS domain $navigation_domain." >&2
+    exit 1
+fi
+output="$(mktemp -d "$workspace/log/rp1-isaac-web.XXXXXXXX")"
+container="rp1-isaac-web-$navigation_domain-$$"
+sim_pid=
+ros_pid=
+cleanup() {
+    trap - EXIT INT TERM
+    if [[ -n "$sim_pid" ]]; then kill -TERM -- "-$sim_pid" 2>/dev/null || true; fi
+    docker stop -t 2 "$container" >/dev/null 2>&1 || true
+    if [[ -n "$ros_pid" ]]; then kill "$ros_pid" 2>/dev/null || true; fi
+    if [[ -n "$sim_pid" ]] && kill -0 -- "-$sim_pid" 2>/dev/null; then
+        kill -KILL -- "-$sim_pid" 2>/dev/null || true
+    fi
+    wait 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+export ROS_DOMAIN_ID="$navigation_domain" ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
+docker run --rm --init --pull never --name "$container" --network host --ipc host --pid host \
+    --user "$(id -u):$(id -g)" \
+    -e ROS_DOMAIN_ID -e ROS_AUTOMATIC_DISCOVERY_RANGE -e FASTDDS_BUILTIN_TRANSPORTS -e ROS_LOG_DIR=/logs \
+    -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
+    -v "$workspace:/workspace/legbot:ro" -v "$output:/logs" -w /workspace/legbot \
+    "$image" bash -c '
+        source tools/env.sh || exit
+        export PYTHONPATH="/workspace/legbot/tools/rp1${PYTHONPATH:+:$PYTHONPATH}"
+        exec ros2 launch /workspace/legbot/tools/rp1/isaac_navigation.launch.py bind:="$1" port:="$2"
+    ' rp1 "$bind" "$port" {launch_lock}>&- >"$output/navigation.log" 2>&1 &
+ros_pid=$!
+ISAAC_SIM_PATH="$isaac" setsid "$workspace/tools/start_rp1_isaac.sh" --navigation \
+    --urdf "$description/urdf/rp1_24dof.urdf" "${sim_options[@]}" {launch_lock}>&- >"$output/isaac.log" 2>&1 &
+sim_pid=$!
+
+echo "RP1 browser console: http://$bind:$port/"
+echo "Wait for the map and pose before selecting a goal. Logs: $output"
+if wait -n "$ros_pid" "$sim_pid"; then
+    exit 0
+else
+    status=$?
+    echo "An RP1 process exited. See $output/isaac.log and $output/navigation.log" >&2
+    exit "$status"
+fi
