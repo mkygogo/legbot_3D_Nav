@@ -9,18 +9,31 @@ navigation_domain="${RP1_ISAAC_ROS_DOMAIN_ID:-96}"
 isaac="${ISAAC_SIM_PATH:-$HOME/unitree/shenlan_rl/isaacsim}"
 description="${LEGBOT_RP1_DESCRIPTION:-$HOME/roboparty/jr_rp1_urdf}"
 image="${LEGBOT_IMAGE:-legbot-jazzy-local:gui}"
+scene=warehouse
+max_speed=0.35
+headless=false
 sim_options=()
 usage() {
-    echo "Usage: $0 [--bind IPv4] [--port PORT] [--headless]"
+    echo "Usage: $0 [--bind IPv4] [--port PORT] [--headless] [--scene warehouse|room|cylinders|terrain|USD] [--spawn X Y] [--max-speed MPS] [--motion-bvh]"
     echo "Environment: ISAAC_SIM_PATH, LEGBOT_RP1_DESCRIPTION, LEGBOT_IMAGE, RP1_ISAAC_ROS_DOMAIN_ID"
 }
 while (( $# )); do
     case "$1" in
-        --bind|--port)
-            if (( $# < 2 )); then usage >&2; exit 2; fi
-            if [[ "$1" == --bind ]]; then bind="$2"; else port="$2"; fi
+        --bind|--port|--scene|--max-speed)
+            if (( $# < 2 )) || [[ -z "$2" ]]; then usage >&2; exit 2; fi
+            case "$1" in
+                --bind) bind="$2" ;;
+                --port) port="$2" ;;
+                --scene) scene="$2" ;;
+                --max-speed) max_speed="$2" ;;
+            esac
             shift ;;
-        --headless) sim_options+=(--headless) ;;
+        --headless) headless=true; sim_options+=(--headless) ;;
+        --motion-bvh) sim_options+=(--motion-bvh) ;;
+        --spawn)
+            if (( $# < 3 )); then usage >&2; exit 2; fi
+            sim_options+=(--spawn "$2" "$3")
+            shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -43,7 +56,7 @@ if [[ ! -x "$workspace/install/fast_lio/lib/fast_lio/fastlio_mapping" ||
     echo 'Build the Legbot Jazzy navigation workspace first.' >&2
     exit 1
 fi
-if (( ${#sim_options[@]} == 0 )); then
+if [[ "$headless" != true ]]; then
     if [[ -z "${DISPLAY:-}" && -S /tmp/.X11-unix/X0 ]]; then export DISPLAY=:0; fi
     if [[ -z "${DISPLAY:-}" ]]; then
         echo 'Launch from the Isaac workstation desktop to open its simulation window.' >&2
@@ -85,11 +98,11 @@ docker run --rm --init --pull never --name "$container" --network host --ipc hos
     "$image" bash -c '
         source tools/env.sh || exit
         export PYTHONPATH="/workspace/legbot/tools/rp1${PYTHONPATH:+:$PYTHONPATH}"
-        exec ros2 launch /workspace/legbot/tools/rp1/isaac_navigation.launch.py bind:="$1" port:="$2"
-    ' rp1 "$bind" "$port" {launch_lock}>&- >"$output/navigation.log" 2>&1 &
+        exec ros2 launch /workspace/legbot/tools/rp1/isaac_navigation.launch.py bind:="$1" port:="$2" max_speed:="$3" scene:="$4"
+    ' rp1 "$bind" "$port" "$max_speed" "$scene" {launch_lock}>&- >"$output/navigation.log" 2>&1 &
 ros_pid=$!
-ISAAC_SIM_PATH="$isaac" setsid "$workspace/tools/start_rp1_isaac.sh" --navigation \
-    --urdf "$description/urdf/rp1_24dof.urdf" "${sim_options[@]}" {launch_lock}>&- >"$output/isaac.log" 2>&1 &
+ISAAC_SIM_PATH="$isaac" setsid "$workspace/tools/start_rp1_isaac.sh" --navigation --camera \
+    --scene "$scene" --urdf "$description/urdf/rp1_24dof.urdf" "${sim_options[@]}" {launch_lock}>&- >"$output/isaac.log" 2>&1 &
 sim_pid=$!
 
 echo "RP1 browser console: http://$bind:$port/"
