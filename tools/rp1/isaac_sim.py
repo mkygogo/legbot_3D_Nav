@@ -30,7 +30,12 @@ def parse_args():
     parser.add_argument("--navigation", action="store_true",
                         help="Publish deskewed RTX scans for FAST-LIO and let it supply odometry TF")
     parser.add_argument("--camera", action="store_true", help="Publish the front camera and enable head control")
-    return parser.parse_args()
+    parser.add_argument("--sync-livo-sensors", action="store_true",
+                        help="Render a synchronized front camera frame for each navigation cloud")
+    args = parser.parse_args()
+    if args.sync_livo_sensors and not (args.navigation and args.camera):
+        parser.error("--sync-livo-sensors requires --navigation and --camera")
+    return args
 
 
 def run(app, args, working_directory):
@@ -168,7 +173,9 @@ def run(app, args, working_directory):
     names = [policy.names[i].replace("_wrist_roll_joint", "_wrist_joint") for i in active]
     motors = WalkingActuators(names, policy.default[active])
     names.extend(HEAD_JOINTS)
-    if args.navigation and args.headless:
+    if args.sync_livo_sensors:
+        sim.set_block_on_render(True)
+    elif args.navigation and args.headless:
         sim.set_block_on_render(False)
     sim.initialize_physics()
     robot.initialize(physics_sim_view=sim.physics_sim_view)
@@ -383,9 +390,10 @@ def run(app, args, working_directory):
             head_orientation = base_orientation.GetInverse() * head_world.ExtractRotationQuat()
             send_transform(Header(stamp=now, frame_id="base"), frame, translation,
                            (head_orientation.GetReal(), *head_orientation.GetImaginary()))
-        if scan is not None:
-            scan.update(now, xform_cache.GetLocalToWorldTransform(lidar).GetInverse())
-        if camera_pub is not None and seconds - last_camera >= .099 and camera_pub.get_subscription_count():
+        scan_published = scan is not None and scan.update(
+            now, xform_cache.GetLocalToWorldTransform(lidar).GetInverse())
+        camera_tick = scan_published if args.sync_livo_sensors else seconds - last_camera >= .099
+        if camera_pub is not None and camera_tick and camera_pub.get_subscription_count():
             image = np.asarray(camera_annotator.get_data())
             if image.shape == (HEAD_CAMERA_HEIGHT, HEAD_CAMERA_WIDTH, 4):
                 camera_pub.publish(Image(header=Header(stamp=now, frame_id=CAMERA_FRAME),

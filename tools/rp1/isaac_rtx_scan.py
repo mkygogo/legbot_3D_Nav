@@ -41,7 +41,7 @@ class RtxNavigationScan:
 
         stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
         if stamp_ns - self.last_publish < 100_000_000 or not self.packets:
-            return
+            return False
         points = np.concatenate(self.packets)
         inverse = np.asarray(world_to_lidar)
         # The generic FAST-LIO input expects an intensity field. This scan uses XYZ.
@@ -56,6 +56,7 @@ class RtxNavigationScan:
         self.publisher.publish(cloud)
         self.packets.clear()
         self.last_publish = stamp_ns
+        return True
 
     def close(self):
         self.annotator.detach([self.product])
