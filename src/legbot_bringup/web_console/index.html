@@ -83,6 +83,12 @@
               <div><span>Y</span><strong id="target-y">—</strong><small>m</small></div>
             </div>
             <p class="feedback" id="feedback" role="status"></p>
+            <form id="navigation-speed-form" class="navigation-speed" hidden>
+              <label for="navigation-speed">导航限速（m/s）</label>
+              <input id="navigation-speed" type="number" min="0" step="any" required>
+              <button type="submit" id="navigation-speed-apply">应用</button>
+              <p id="navigation-speed-status" class="feedback" role="status"></p>
+            </form>
           </div>
         </details>
         <details class="panel" open>

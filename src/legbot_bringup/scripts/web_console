@@ -23,7 +23,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Image, JointState, PointCloud2, PointField
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Float64
 from visualization_msgs.msg import Marker
 
 OCCUPANCY_TOPIC = '/local_planner/grid_map/occupancy_inflate'
@@ -44,6 +44,7 @@ MANUAL_COMMANDS = {
     'stop': (0.0, 0.0, 0.0),
 }
 MANUAL_SPEED_RANGE = (75, 125)
+MAX_NAVIGATION_SPEED = 0.60
 
 
 def xyz(point):
@@ -168,6 +169,9 @@ class Console(Node):
                 self.get_logger().warning(f'Could not load web robot model: {error}')
         manual_topic = self.declare_parameter('manual_cmd_topic', '').value
         self.manual_commands = self.create_publisher(Twist, manual_topic, 1) if manual_topic else None
+        speed_limit_topic = self.declare_parameter('speed_limit_topic', '').value
+        self.navigation_speed = self.declare_parameter('navigation_speed', 0.35).value
+        self.speed_limits = None
         self.manual_until = 0.0
         self.frame = self.declare_parameter('frame_id', 'odom').value
         self.session_id = uuid4().hex
@@ -213,6 +217,8 @@ class Console(Node):
         self.motion_anchor = None
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        if speed_limit_topic:
+            self.speed_limits = self.create_publisher(Float64, speed_limit_topic, latched)
         self.goals = self.create_publisher(PoseStamped, '/scan/waypoint_input', 1)
         self.create_subscription(PointCloud2, '/fast_lio/cloud_registered',
                                  self.on_cloud, qos_profile_sensor_data)
@@ -522,6 +528,17 @@ class Console(Node):
                 state = 'waiting_for_motion'
         return {'state': state, 'command': command}
 
+    def can_set_navigation_speed(self):
+        return self.speed_limits is not None and self.speed_limits.get_subscription_count() >= 2
+
+    def set_navigation_speed(self, speed):
+        with self.lock:
+            if not self.can_set_navigation_speed():
+                return False
+            self.speed_limits.publish(Float64(data=speed))
+            self.navigation_speed = speed
+            return True
+
     def snapshot(self):
         now = time.monotonic()
         with self.lock:
@@ -536,6 +553,10 @@ class Console(Node):
                 'head_available': self.can_control_head(now),
                 'manual_enabled': self.manual_commands is not None, 'manual_available': self.can_drive(now),
                 'manual_speed_range': MANUAL_SPEED_RANGE if self.manual_commands is not None else None,
+                'navigation_speed': ({
+                    'value': self.navigation_speed, 'max': MAX_NAVIGATION_SPEED,
+                    'available': self.can_set_navigation_speed(),
+                } if self.speed_limits is not None else None),
                 'pose': self.pose, 'ready': self.is_ready(now),
                 'motion': self.motion_snapshot(now, mission),
                 'cloud_live': now - self.cloud_time < 3,
@@ -648,11 +669,15 @@ class Handler(BaseHTTPRequestHandler):
             self.json(404, {'error': '页面不存在'})
 
     def do_POST(self):
-        if self.path not in ('/api/goal', '/api/head', '/api/drive'):
+        if self.path not in ('/api/goal', '/api/head', '/api/drive', '/api/navigation-speed'):
             self.json(404, {'error': '接口不存在'})
             return
         head_request = self.path == '/api/head'
         drive_request = self.path == '/api/drive'
+        speed_request = self.path == '/api/navigation-speed'
+        if speed_request and self.server.console.speed_limits is None:
+            self.json(404, {'error': '导航限速调节未开启'})
+            return
         if drive_request and self.server.console.manual_commands is None:
             self.json(404, {'error': '手动移动未开启'})
             return
@@ -671,7 +696,11 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 1024:
                 raise ValueError
             data = json.loads(self.rfile.read(size))
-            if drive_request:
+            if speed_request:
+                speed = data['speed']
+                if type(speed) not in (float, int) or not 0 < speed <= MAX_NAVIGATION_SPEED:
+                    raise ValueError
+            elif drive_request:
                 direction = data['direction']
                 if not isinstance(direction, str) or direction not in MANUAL_COMMANDS:
                     raise ValueError
@@ -686,10 +715,16 @@ class Handler(BaseHTTPRequestHandler):
                            for v in (first, second)):
                     raise ValueError
         except (ValueError, TypeError, KeyError, OverflowError, TimeoutError):
-            error = {'/api/drive': '移动方向无效', '/api/head': '头部角度无效', '/api/goal': '目标坐标无效'}
+            error = {'/api/drive': '移动方向无效', '/api/head': '头部角度无效', '/api/goal': '目标坐标无效',
+                     '/api/navigation-speed': f'导航限速必须大于 0 且不超过 {MAX_NAVIGATION_SPEED:.2f} m/s'}
             self.json(400, {'error': error[self.path]})
             return
-        if drive_request:
+        if speed_request:
+            if self.server.console.set_navigation_speed(float(speed)):
+                self.json(202, {'speed': speed})
+            else:
+                self.json(409, {'error': '等待规划器和导航控制器就绪'})
+        elif drive_request:
             if self.server.console.send_drive(direction, speed_percent):
                 self.json(202, {'accepted': True})
             else:

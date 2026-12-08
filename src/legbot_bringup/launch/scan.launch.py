@@ -24,6 +24,7 @@ def generate_launch_description():
     actions.append(DeclareLaunchArgument(
         'lidar_clear_outside_fov', default_value='true', choices=['true', 'false']))
     actions.append(DeclareLaunchArgument('max_vel', default_value='0.50'))
+    actions.append(DeclareLaunchArgument('speed_limit_topic', default_value=''))
     actions.append(DeclareLaunchArgument('max_vy', default_value='0.22'))
     actions.append(DeclareLaunchArgument('max_vyaw', default_value='1.00'))
     actions.append(DeclareLaunchArgument('heading_error_threshold', default_value='1.20'))
@@ -85,6 +86,7 @@ def generate_launch_description():
             'grid_map.double_cylinder_radius': ParameterValue(LaunchConfiguration('robot_radius'), value_type=float),
             'grid_map.double_cylinder_offset': ParameterValue(LaunchConfiguration('robot_half_length'), value_type=float),
             'manager.max_vel': ParameterValue(LaunchConfiguration('max_vel'), value_type=float),
+            'speed_limit_topic': ParameterValue(LaunchConfiguration('speed_limit_topic'), value_type=str),
             'manager.max_acc': ParameterValue(LaunchConfiguration('max_acc'), value_type=float),
             'manager.planning_horizon': ParameterValue(LaunchConfiguration('planning_horizon'), value_type=float),
             'optimization.max_vel': ParameterValue(LaunchConfiguration('max_vel'), value_type=float),
@@ -122,6 +124,7 @@ def generate_launch_description():
     actions.append(Node(package='scan_planner', executable='scan_go2_cmd_adapter', name='scan_go2_cmd_adapter', output="screen",
         parameters=[config, {
             'max_vx': ParameterValue(LaunchConfiguration('max_vel'), value_type=float),
+            'speed_limit_topic': ParameterValue(LaunchConfiguration('speed_limit_topic'), value_type=str),
             'max_vy': ParameterValue(LaunchConfiguration('max_vy'), value_type=float),
             'max_vyaw': ParameterValue(LaunchConfiguration('max_vyaw'), value_type=float),
             'heading_error_threshold': ParameterValue(LaunchConfiguration('heading_error_threshold'), value_type=float),

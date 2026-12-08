@@ -1,5 +1,6 @@
 // #include <fstream>
 #include <plan_manage/planner_manager.h>
+#include <std_msgs/msg/float64.hpp>
 #include <thread>
 
 namespace scan_planner
@@ -67,6 +68,23 @@ namespace scan_planner
     bspline_optimizer_rebound_->setEnvironment(grid_map_);
     bspline_optimizer_rebound_->a_star_.reset(new AStar);
     bspline_optimizer_rebound_->a_star_->initGridMap(grid_map_, Eigen::Vector3i(100, 100, 100));
+
+    const auto speed_limit_topic = nh.param<std::string>("speed_limit_topic", "");
+    if (!speed_limit_topic.empty())
+    {
+      speed_limit_sub_ = nh.subscribe<std_msgs::msg::Float64>(
+          speed_limit_topic, 1,
+          [this](std_msgs::msg::Float64::ConstSharedPtr msg)
+          {
+            if (msg->data > 0.0 && msg->data <= 0.60)
+            {
+              pp_.max_vel_ = msg->data;
+              bspline_optimizer_rebound_->setMaxVelocity(msg->data);
+              ROS_INFO("SCAN planning speed limit set to %.3f m/s", msg->data);
+            }
+          },
+          legbot::TransportHints().transientLocal());
+    }
 
     visualization_ = vis;
   }

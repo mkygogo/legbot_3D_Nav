@@ -49,6 +49,7 @@ namespace scan_planner
     PlanningVisualization::Ptr visualization_;
 
     BsplineOptimizer::Ptr bspline_optimizer_rebound_;
+    legbot::Subscriber speed_limit_sub_;
 
     int continuous_failures_count_{0};
     std::string global_reference_mode_;

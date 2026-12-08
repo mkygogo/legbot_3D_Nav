@@ -22,6 +22,8 @@ def generate_launch_description():
         DeclareLaunchArgument('manual_cmd_topic', default_value=''),
         DeclareLaunchArgument('robot_label', default_value=''),
         DeclareLaunchArgument('robot_urdf', default_value=''),
+        DeclareLaunchArgument('speed_limit_topic', default_value=''),
+        DeclareLaunchArgument('navigation_speed', default_value='0.35'),
         Node(
             package='legbot_bringup', executable='web_console', output='screen',
             parameters=[{
@@ -36,6 +38,8 @@ def generate_launch_description():
                 'manual_cmd_topic': ParameterValue(LaunchConfiguration('manual_cmd_topic'), value_type=str),
                 'robot_label': ParameterValue(LaunchConfiguration('robot_label'), value_type=str),
                 'robot_urdf': ParameterValue(LaunchConfiguration('robot_urdf'), value_type=str),
+                'speed_limit_topic': ParameterValue(LaunchConfiguration('speed_limit_topic'), value_type=str),
+                'navigation_speed': ParameterValue(LaunchConfiguration('navigation_speed'), value_type=float),
             }],
             remappings=[('/scan/waypoint_input', LaunchConfiguration('goal_topic')),
                         ('/go2/demo_ready', LaunchConfiguration('ready_topic')),

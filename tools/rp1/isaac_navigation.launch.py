@@ -67,6 +67,7 @@ def setup(context):
         raise ValueError("max_speed must be greater than 0 and at most 0.60 m/s")
     scene = LaunchConfiguration("scene").perform(context)
     local_flat_scene = scene in ("room", "cylinders")
+    speed_limit_topic = "/rp1/navigation_speed_limit"
 
     def include(launch_file, **arguments):
         return IncludeLaunchDescription(
@@ -82,6 +83,7 @@ def setup(context):
         *startup,
         include("scan.launch.py", use_sim_time="true", cmd_vel_topic=COMMAND_TOPIC,
                 shutdown_on_planner_exit="true", max_vel=max_speed, max_vy="0.20",
+                speed_limit_topic=speed_limit_topic,
                 max_vyaw="0.0" if scene == "terrain" else "0.28" if local_flat_scene else "0.50",
                 lidar_horizontal_fov_deg="360.0", lidar_clear_outside_fov="false",
                 robot_radius="0.48" if local_flat_scene else "0.30",
@@ -93,6 +95,7 @@ def setup(context):
                 bind=LaunchConfiguration("bind").perform(context),
                 port=LaunchConfiguration("port").perform(context),
                 robot_label="RP1", goal_topic="/scan/goal", ready_topic=READY_TOPIC, slam=slam,
+                speed_limit_topic=speed_limit_topic, navigation_speed=max_speed,
                 robot_urdf="/rp1-description/urdf/rp1_24dof.urdf",
                 camera_topic=CAMERA_TOPIC, camera_enabled="true", head_enabled="true",
                 manual_cmd_topic=MANUAL_COMMAND_TOPIC, rp1_motion_diagnostics="true"),

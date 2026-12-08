@@ -172,6 +172,10 @@ details[open] > summary::before { transform: rotate(45deg); }
 .task .feedback { margin: 8px 0 0; color: var(--accent); }
 .task .feedback:empty { display: none; }
 .task .feedback.error { color: #ff9db0; }
+.navigation-speed { display: grid; grid-template-columns: 1fr minmax(56px, 68px) auto; align-items: center; gap: 6px; margin-top: 10px; }
+.navigation-speed label { color: var(--subtle); font-size: .83rem; }
+.navigation-speed input, .navigation-speed button { min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; background: #142532; color: inherit; font: inherit; font-size: .84rem; }
+.navigation-speed .feedback { grid-column: 1 / -1; margin: 0; }
 .status-column { display: grid; gap: 8px; align-self: start; min-width: 0; }
 #robot-model-status { margin-left: auto; color: var(--subtle); font-size: .74rem; font-weight: 500; }
 #robot-model-status.live { color: var(--accent); }

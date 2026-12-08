@@ -267,6 +267,7 @@ function updateGoal() {
 
 function updateState() {
   updateGround();
+  updateNavigationSpeed();
   const online = connected && state?.ready;
   const slamLabels = {
     'fast-lio': 'FAST-LIO', 'fast-livo2-lio': 'FAST-LIVO2 LIO', 'fast-livo2-livo': 'FAST-LIVO2 LIVO',
@@ -424,6 +425,8 @@ async function refresh() {
       trimCloudLayers(rgbFrames, 0);
       cloudSeq = rgbSeq = 0;
       clearOccupancy();
+      navigationSpeedEdited = false;
+      ui['navigation-speed-status'].textContent = '';
       measurePoints.length = 0;
       updateMeasurement();
       initialFocus = false;
@@ -530,6 +533,52 @@ async function refreshOccupancy() {
     setTimeout(refreshOccupancy, 400);
   }
 }
+
+let navigationSpeedEdited = false;
+let navigationSpeedSending = false;
+const navigationSpeedInput = ui['navigation-speed'];
+const navigationSpeedStatus = ui['navigation-speed-status'];
+
+function updateNavigationSpeed() {
+  const limit = state?.navigation_speed;
+  ui['navigation-speed-form'].hidden = !limit;
+  if (!limit) return;
+  navigationSpeedInput.max = limit.max;
+  if (!navigationSpeedEdited && !navigationSpeedSending) navigationSpeedInput.value = limit.value;
+  const disabled = !connected || !limit.available || navigationSpeedSending;
+  navigationSpeedInput.disabled = disabled;
+  ui['navigation-speed-apply'].disabled = disabled;
+}
+
+navigationSpeedInput.addEventListener('input', () => {
+  navigationSpeedEdited = true;
+  navigationSpeedStatus.textContent = '';
+});
+ui['navigation-speed-form'].addEventListener('submit', async event => {
+  event.preventDefault();
+  if (navigationSpeedSending || !connected || !state?.navigation_speed?.available) return;
+  navigationSpeedSending = true;
+  updateNavigationSpeed();
+  try {
+    const response = await fetch('/api/navigation-speed', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ speed: navigationSpeedInput.valueAsNumber }),
+      signal: AbortSignal.timeout(2500),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    state.navigation_speed.value = result.speed;
+    navigationSpeedEdited = false;
+    navigationSpeedStatus.classList.remove('error');
+    navigationSpeedStatus.textContent = `已应用 ${result.speed} m/s`;
+  } catch (error) {
+    navigationSpeedStatus.classList.add('error');
+    navigationSpeedStatus.textContent = error.name === 'Error' ? error.message : '限速设置失败，请重试。';
+  } finally {
+    navigationSpeedSending = false;
+    updateNavigationSpeed();
+  }
+});
 
 function updateDriveControls() {
   const available = state.manual_available;

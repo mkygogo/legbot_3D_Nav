@@ -9,6 +9,7 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <legbot_runtime/runtime.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/float64.hpp>
 #include <legbot_runtime/transforms.hpp>
 
 #include "bspline_opt/uniform_bspline.h"
@@ -571,6 +572,23 @@ int main(int argc, char **argv)
   legbot::NodeHandle nh("~");
 
   loadParams(nh);
+
+  legbot::Subscriber speed_limit_sub;
+  const auto speed_limit_topic = nh.param<std::string>("speed_limit_topic", "");
+  if (!speed_limit_topic.empty())
+  {
+    speed_limit_sub = node.subscribe<std_msgs::msg::Float64>(
+        speed_limit_topic, 1,
+        [](std_msgs::msg::Float64::ConstSharedPtr msg)
+        {
+          if (msg->data > 0.0 && msg->data <= 0.60)
+          {
+            max_vx = msg->data;
+            ROS_INFO("SCAN command speed limit set to %.3f m/s", max_vx);
+          }
+        },
+        legbot::TransportHints().transientLocal());
+  }
 
   bspline_sub = node.subscribe("/scan/planning/bspline", 10, bsplineCallback,
                                legbot::TransportHints().tcpNoDelay());
