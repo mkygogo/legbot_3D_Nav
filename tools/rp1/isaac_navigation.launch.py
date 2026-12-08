@@ -93,6 +93,7 @@ def setup(context):
                 bind=LaunchConfiguration("bind").perform(context),
                 port=LaunchConfiguration("port").perform(context),
                 robot_label="RP1", goal_topic="/scan/goal", ready_topic=READY_TOPIC, slam=slam,
+                robot_urdf="/rp1-description/urdf/rp1_24dof.urdf",
                 camera_topic=CAMERA_TOPIC, camera_enabled="true", head_enabled="true",
                 manual_cmd_topic=MANUAL_COMMAND_TOPIC, rp1_motion_diagnostics="true"),
     ]

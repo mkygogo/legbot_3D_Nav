@@ -1,6 +1,7 @@
 'use strict';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(el => [el.id, el]));
+const robotPreview = new RobotPreview(ui['robot-panel'], ui['robot-preview'], ui['robot-model-status']);
 let renderer;
 try {
   renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -435,6 +436,7 @@ async function refresh() {
       }
     }
     state = nextState;
+    robotPreview.setAvailable(state.robot_model);
     connected = true;
     updateHeadControl();
     updateDriveControls();

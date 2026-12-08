@@ -111,7 +111,8 @@ docker run --rm --init --pull never --name "$container" --network host --ipc hos
     --user "$(id -u):$(id -g)" \
     -e ROS_DOMAIN_ID -e ROS_AUTOMATIC_DISCOVERY_RANGE -e FASTDDS_BUILTIN_TRANSPORTS -e ROS_LOG_DIR=/logs \
     -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
-    -v "$workspace:/workspace/legbot:ro" -v "$output:/logs" "${slam_mounts[@]}" -w /workspace/legbot \
+    -v "$workspace:/workspace/legbot:ro" -v "$output:/logs" \
+    -v "$(realpath "$description"):/rp1-description:ro" "${slam_mounts[@]}" -w /workspace/legbot \
     "$image" bash -c '
         source tools/env.sh || exit
         if [[ "$5" == fast-livo2-livo ]]; then source /livo/install/local_setup.bash || exit; fi

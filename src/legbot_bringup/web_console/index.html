@@ -6,17 +6,41 @@
   <title>Legbot · 导航控制台</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/vendor/three.min.js"></script>
+  <script defer src="/vendor/OrbitControls.js"></script>
+  <script defer src="/vendor/STLLoader.js"></script>
+  <script defer src="/vendor/URDFLoader.js"></script>
+  <script defer src="/robot-preview.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
   <header class="top">
     <div class="brand">
       <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 23 15 7h5L9 23H4Zm12 0 6-9 6 9H16Z" fill="currentColor"/></svg>
-      <h1>Legbot <span>导航控制台</span></h1>
+      <h1>Robot <span>导航控制台</span></h1>
     </div>
     <div class="connection"><i id="status-light"></i><span id="status">连接中</span></div>
   </header>
   <main>
+    <aside class="status-column" aria-label="机器人状态">
+      <details class="panel telemetry" open>
+        <summary>机器人状态</summary>
+        <div class="panel-body">
+          <dl>
+            <div><dt>任务</dt><dd id="mission" aria-live="polite">待命</dd></div>
+            <div><dt>速度</dt><dd id="speed">—</dd></div>
+            <div id="motion-command-row" hidden><dt>导航指令</dt><dd id="motion-command">—</dd></div>
+            <div><dt>位置 XY</dt><dd id="position">—</dd></div>
+            <div><dt>每帧点数</dt><dd id="point-count">—</dd></div>
+          </dl>
+          <p id="motion-detail" class="motion-detail" hidden></p>
+        </div>
+      </details>
+      <details id="robot-panel" class="panel" open hidden>
+        <summary>三维姿态 <span id="robot-model-status" role="status">加载模型</span></summary>
+        <div id="robot-preview" class="robot-preview" aria-label="机器人实时三维模型"
+             title="拖动旋转 · 滚轮缩放"></div>
+      </details>
+    </aside>
     <section id="map" class="map" aria-label="实时点云地图">
       <div id="viewport" class="viewport"></div>
       <span id="measure-a" class="measure-point" aria-hidden="true" hidden>A</span>
@@ -59,19 +83,6 @@
               <div><span>Y</span><strong id="target-y">—</strong><small>m</small></div>
             </div>
             <p class="feedback" id="feedback" role="status"></p>
-          </div>
-        </details>
-        <details class="panel telemetry" open>
-          <summary>机器人状态</summary>
-          <div class="panel-body">
-            <dl>
-              <div><dt>任务</dt><dd id="mission" aria-live="polite">待命</dd></div>
-              <div><dt>速度</dt><dd id="speed">—</dd></div>
-              <div id="motion-command-row" hidden><dt>导航指令</dt><dd id="motion-command">—</dd></div>
-              <div><dt>位置 XY</dt><dd id="position">—</dd></div>
-              <div><dt>每帧点数</dt><dd id="point-count">—</dd></div>
-            </dl>
-            <p id="motion-detail" class="motion-detail" hidden></p>
           </div>
         </details>
         <details class="panel" open>

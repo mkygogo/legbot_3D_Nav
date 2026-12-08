@@ -9,6 +9,7 @@ from threading import Lock, Thread
 import time
 from urllib.parse import urlsplit
 from uuid import uuid4
+from xml.etree import ElementTree
 
 from ament_index_python.packages import get_package_share_directory
 import cv2
@@ -29,6 +30,7 @@ OCCUPANCY_TOPIC = '/local_planner/grid_map/occupancy_inflate'
 OCCUPANCY_LIMIT = 24000
 OCCUPANCY_TIMEOUT = 3.0
 HEAD_JOINTS = ('head_yaw_joint', 'head_pitch_joint')
+ROBOT_STATE_TIMEOUT = 1.0
 MOTION_STALL_TIME = 6.0
 MOTION_COMMAND_TIMEOUT = 2.0
 MOTION_WAIT_TIME = 4.0
@@ -126,6 +128,26 @@ def fit_ground(cloud, position):
     return {'point': [px, py, pz + height], 'normal': [-slope_x, -slope_y, 1.0]}
 
 
+def load_robot_model(filename):
+    urdf = Path(filename).resolve(strict=True)
+    package_root = urdf.parent.parent
+    model = ElementTree.parse(urdf).getroot()
+    if model.tag != 'robot':
+        raise ValueError('Expected a URDF robot')
+
+    meshes = {}
+    for mesh in model.findall('./link/visual/geometry/mesh'):
+        source = (urdf.parent / mesh.attrib['filename']).resolve(strict=True)
+        if not source.is_relative_to(package_root) or source.suffix.lower() != '.stl' or not source.is_file():
+            raise ValueError(f'Unsupported visual mesh: {source}')
+        if source not in meshes:
+            meshes[source] = f'mesh-{len(meshes)}.stl'
+        mesh.set('filename', meshes[source])
+    return ElementTree.tostring(model, encoding='utf-8'), {
+        f'/robot/{name}': source for source, name in meshes.items()
+    }
+
+
 class Console(Node):
     def __init__(self):
         super().__init__('web_console')
@@ -136,6 +158,14 @@ class Console(Node):
         self.camera_enabled = self.declare_parameter('camera_enabled', True).value
         self.head_enabled = self.declare_parameter('head_enabled', False).value
         self.motion_diagnostics = self.declare_parameter('rp1_motion_diagnostics', False).value
+        robot_urdf = self.declare_parameter('robot_urdf', '').value
+        self.robot_model = None
+        self.robot_meshes = {}
+        if robot_urdf:
+            try:
+                self.robot_model, self.robot_meshes = load_robot_model(robot_urdf)
+            except (OSError, ValueError, KeyError, ElementTree.ParseError) as error:
+                self.get_logger().warning(f'Could not load web robot model: {error}')
         manual_topic = self.declare_parameter('manual_cmd_topic', '').value
         self.manual_commands = self.create_publisher(Twist, manual_topic, 1) if manual_topic else None
         self.manual_until = 0.0
@@ -164,6 +194,9 @@ class Console(Node):
         self.head = None
         self.head_time = -math.inf
         self.head_available = False
+        self.robot_joints = {}
+        self.robot_joints_time = -math.inf
+        self.robot_orientation = None
         self.cv_bridge = CvBridge()
         self.path = []
         self.ready = False
@@ -192,8 +225,9 @@ class Console(Node):
         self.head_commands = None
         if self.head_enabled:
             self.head_commands = self.create_publisher(JointState, '/rp1/head_command', 1)
-            self.create_subscription(JointState, '/rp1/joint_states', self.on_head_pose, qos_profile_sensor_data)
             self.create_subscription(Bool, '/rp1/head_available', self.on_head_available, latched)
+        if self.head_enabled or self.robot_model is not None:
+            self.create_subscription(JointState, '/rp1/joint_states', self.on_joint_state, qos_profile_sensor_data)
         self.create_subscription(Odometry, '/fast_lio/odometry_base',
                                  self.on_pose, qos_profile_sensor_data)
         if self.motion_diagnostics:
@@ -347,6 +381,7 @@ class Console(Node):
             if now - self.motion_pose_time >= 3:
                 self.motion_anchor = None
             self.motion_pose_time = now
+            self.robot_orientation = (q.x, q.y, q.z, q.w)
             if self.motion_mode is None or now - self.motion_command_time >= MOTION_COMMAND_TIMEOUT:
                 self.motion_anchor = None
                 return
@@ -358,13 +393,30 @@ class Console(Node):
                     return
             self.motion_anchor = (x, y, yaw, now)
 
-    def on_head_pose(self, msg):
-        joints = dict(zip(msg.name, msg.position))
-        yaw, pitch = (joints.get(name, math.nan) for name in HEAD_JOINTS)
-        if math.isfinite(yaw) and math.isfinite(pitch):
-            with self.lock:
+    def on_joint_state(self, msg):
+        joints = {name: angle for name, angle in zip(msg.name, msg.position) if math.isfinite(angle)}
+        if not joints:
+            return
+        now = time.monotonic()
+        with self.lock:
+            self.robot_joints = joints
+            self.robot_joints_time = now
+            if self.head_enabled and all(name in joints for name in HEAD_JOINTS):
+                yaw, pitch = (joints[name] for name in HEAD_JOINTS)
                 self.head = {'yaw': yaw, 'pitch': pitch}
-                self.head_time = time.monotonic()
+                self.head_time = now
+
+    def robot_snapshot(self):
+        now = time.monotonic()
+        with self.lock:
+            if now - self.robot_joints_time >= ROBOT_STATE_TIMEOUT:
+                return {'status': 'stale' if self.robot_joints else 'waiting'}
+            return {
+                'status': 'live',
+                'joints': self.robot_joints,
+                'orientation': (self.robot_orientation
+                                if now - self.motion_pose_time < ROBOT_STATE_TIMEOUT else None),
+            }
 
     def on_head_available(self, msg):
         with self.lock:
@@ -479,6 +531,7 @@ class Console(Node):
             return {
                 'session_id': self.session_id, 'frame': self.frame, 'slam': self.slam,
                 'robot_label': self.robot_label, 'camera_enabled': self.camera_enabled,
+                'robot_model': self.robot_model is not None,
                 'head_enabled': self.head_enabled, 'head': self.head,
                 'head_available': self.can_control_head(now),
                 'manual_enabled': self.manual_commands is not None, 'manual_available': self.can_drive(now),
@@ -517,7 +570,9 @@ class Console(Node):
 
 class Handler(BaseHTTPRequestHandler):
     assets = {'/': 'index.html', '/style.css': 'style.css', '/app.js': 'app.js',
-              '/vendor/three.min.js': 'vendor/three.min.js'}
+              '/robot-preview.js': 'robot-preview.js', '/vendor/three.min.js': 'vendor/three.min.js',
+              '/vendor/OrbitControls.js': 'vendor/OrbitControls.js', '/vendor/STLLoader.js': 'vendor/STLLoader.js',
+              '/vendor/URDFLoader.js': 'vendor/URDFLoader.js'}
 
     def setup(self):
         super().setup()
@@ -546,10 +601,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        console = self.server.console
         if url.path == '/api/state':
-            self.json(200, self.server.console.snapshot())
+            self.json(200, console.snapshot())
+        elif url.path == '/api/robot/state' and console.robot_model is not None:
+            self.json(200, console.robot_snapshot())
+        elif url.path == '/robot/model.urdf' and console.robot_model is not None:
+            self.reply(200, console.robot_model, 'application/xml')
+        elif url.path in console.robot_meshes:
+            try:
+                mesh = console.robot_meshes[url.path].read_bytes()
+            except OSError:
+                self.json(404, {'error': '模型网格不可用'})
+            else:
+                self.reply(200, mesh, 'model/stl')
         elif url.path in ('/api/cloud', '/api/cloud/rgb'):
-            console = self.server.console
             with console.lock:
                 if url.path == '/api/cloud/rgb':
                     cloud, sequence = console.rgb_cloud, console.rgb_sequence
@@ -560,7 +626,6 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.reply(200, cloud, 'application/octet-stream', **{'X-Cloud-Seq': sequence})
         elif url.path == '/api/camera':
-            console = self.server.console
             with console.lock:
                 image, sequence = console.camera, console.camera_sequence
                 live = time.monotonic() - console.camera_time < 2

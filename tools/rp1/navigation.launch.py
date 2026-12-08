@@ -173,6 +173,7 @@ def setup(context):
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(bringup / 'launch/web_console.launch.py')),
             launch_arguments={'bind': '0.0.0.0', 'robot_label': 'RP1', 'slam': slam,
+                              'robot_urdf': '/rp1-description/urdf/rp1_24dof.urdf' if mujoco else '',
                               'goal_topic': '/scan/goal', 'ready_topic': READY_TOPIC,
                               'camera_topic': CAMERA_TOPIC,
                               'camera_enabled': str(mujoco or livo_camera).lower(),
