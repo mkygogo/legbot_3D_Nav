@@ -9,8 +9,8 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 import yaml
 
-from navigation import (CAMERA_TOPIC, COMMAND_TOPIC, IMU_FRAME, IMU_TOPIC, LIDAR_FRAME,
-                        MANUAL_COMMAND_TOPIC, MID360_LIDAR_IN_IMU, POINT_TOPIC, READY_TOPIC)
+from navigation import (CAMERA_TOPIC, COMMAND_TOPIC, IMU_FRAME, IMU_TOPIC, ISAAC_LIDAR_POSITION,
+                        LIDAR_FRAME, MANUAL_COMMAND_TOPIC, MID360_IMU_POSITION, POINT_TOPIC, READY_TOPIC)
 
 
 def setup(context):
@@ -19,7 +19,8 @@ def setup(context):
     parameters = config["/**"]["ros__parameters"]
     parameters["common"].update(lid_topic=POINT_TOPIC, imu_topic=IMU_TOPIC, body_frame=IMU_FRAME)
     # The RTX rotary LiDAR and IMU both use the axes of the head.
-    parameters["mapping"].update(extrinsic_T=list(MID360_LIDAR_IN_IMU), det_range=30.0)
+    lidar_in_imu = [lidar - imu for lidar, imu in zip(ISAAC_LIDAR_POSITION, MID360_IMU_POSITION)]
+    parameters["mapping"].update(extrinsic_T=lidar_in_imu, det_range=30.0)
     parameters["point_filter_num"] = 6
     lio_config = Path("/logs/fastlio_isaac.yaml")
     lio_config.write_text(yaml.safe_dump(config))

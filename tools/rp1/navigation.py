@@ -18,6 +18,8 @@ SENSOR_POSITION = (0.27, 0.0, 0.53)
 # Centers in the new head's MJCF coordinates, measured from its CAD mesh.
 HEAD_BODY = 'head_pitch_link'
 MID360_MOUNT_POSITION = (0.0, 0.0, 0.135)
+# Clear the head shell for steep RTX rays. MuJoCo retains its MID-360 mount.
+ISAAC_LIDAR_POSITION = (0.0, 0.0, 0.275)
 HEAD_CAMERA_POSITION = (0.079, 0.002, 0.067)
 HEAD_CAMERA_FOVY = 55.0
 HEAD_CAMERA_WIDTH = 480

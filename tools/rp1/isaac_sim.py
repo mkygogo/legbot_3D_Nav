@@ -62,9 +62,9 @@ def run(app, args, working_directory):
     from navigation import (CAMERA_FRAME, CAMERA_TOPIC, COMMAND_TOPIC, FALLEN_TOPIC,
                             HEAD_AVAILABLE_TOPIC, HEAD_BODY, HEAD_CAMERA_FOVY, HEAD_CAMERA_HEIGHT,
                             HEAD_CAMERA_POSITION, HEAD_CAMERA_WIDTH, HEAD_COMMAND_TOPIC, HEAD_JOINTS,
-                            IMU_FRAME, IMU_TOPIC,
+                            IMU_FRAME, IMU_TOPIC, ISAAC_LIDAR_POSITION,
                             LIDAR_FRAME, MANUAL_COMMAND_TOPIC, MID360_IMU_POSITION,
-                            MID360_MOUNT_POSITION, POINT_TOPIC, READY_TOPIC, TRUTH_TOPIC)
+                            POINT_TOPIC, READY_TOPIC, TRUTH_TOPIC)
     from velocity_policy import VelocityPolicy
 
     for extension in ("isaacsim.asset.importer.urdf", "isaacsim.sensors.rtx", "isaacsim.ros2.bridge"):
@@ -127,13 +127,20 @@ def run(app, args, working_directory):
     robot = SingleArticulation(prim_path=str(articulation.GetPath()), name="rp1")
 
     def create_lidar():
-        # Use the 360-degree rotary profile with the same upright axes as the IMU.
+        # Keep the LiDAR axes aligned with the IMU. Steepen the downward beams
+        # around the whole scan so a head-mounted sensor sees nearby low objects.
         ok, lidar = omni.kit.commands.execute(
             "IsaacSensorCreateRtxLidar", path="/rtx_lidar", parent=str(head.GetPath()),
-            config="Example_Rotary", translation=MID360_MOUNT_POSITION,
+            config="Example_Rotary", translation=ISAAC_LIDAR_POSITION,
             orientation=Gf.Quatd(1.0, 0.0, 0.0, 0.0))
         if not ok or not lidar:
             raise RuntimeError("Could not create the RTX LiDAR")
+        elevation = lidar.GetAttribute("omni:sensor:Core:emitterState:s001:elevationDeg")
+        angles = elevation.Get()
+        if angles is None or not len(angles) or min(angles) >= 0:
+            raise RuntimeError("Could not read the RTX rotary LiDAR elevation angles")
+        scale = -48.0 / min(angles)
+        elevation.Set([angle * scale if angle < 0 else angle for angle in angles])
         product = rep.create.render_product(lidar.GetPath(), (1, 1), name="rp1_lidar")
         return lidar, product
 
@@ -370,7 +377,7 @@ def run(app, args, working_directory):
 
         xform_cache = UsdGeom.XformCache()
         head_world = xform_cache.GetLocalToWorldTransform(stage.GetPrimAtPath(head_path))
-        for frame, offset in ((LIDAR_FRAME, MID360_MOUNT_POSITION), (IMU_FRAME, MID360_IMU_POSITION)):
+        for frame, offset in ((LIDAR_FRAME, ISAAC_LIDAR_POSITION), (IMU_FRAME, MID360_IMU_POSITION)):
             translation = rotation.T @ (np.asarray(head_world.Transform(Gf.Vec3d(*offset))) - position)
             base_orientation = Gf.Quatd(float(orientation[0]), Gf.Vec3d(*map(float, orientation[1:])))
             head_orientation = base_orientation.GetInverse() * head_world.ExtractRotationQuat()
